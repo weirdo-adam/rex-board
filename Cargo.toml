@@ -1,0 +1,22 @@
+[package]
+name = "rex-board"
+version = "0.1.0"
+edition = "2021"
+description = "Live agent status board for Rex, collected through the rex CLI."
+license = "MIT"
+
+[[bin]]
+name = "rex-board"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = "thin"
+opt-level = "s"
