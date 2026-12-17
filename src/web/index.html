@@ -41,7 +41,7 @@
     --focus-ring: rgba(10, 132, 255, 0.55);
 
     --status-working: #5aa9ff;
-    --status-needs-you: #ff7a5c;
+    --status-needs-you: #f2c14e;
     --status-ready: #45d16a;
     --status-exited: #ff5d52;
     --status-unknown: #8e8e93;
@@ -60,7 +60,7 @@
     --rule-soft: color-mix(in srgb, var(--ink) 7%, transparent);
     --menu-bg: #ffffff;
     --status-working: #1e6fe8;
-    --status-needs-you: #e0502f;
+    --status-needs-you: #8f6400;
     --status-ready: #1e9e4a;
     --status-exited: #d70015;
     --status-unknown: #737b6f;
@@ -208,31 +208,83 @@
 
   /* ── card: one step up from the pane, hairline only ── */
   .card {
-    position: relative; flex: none;
+    /* --x / --y hold the pointer in card space for the hover sheen; 50% is a
+       neutral resting position so a card read by keyboard or touch is quiet. */
+    position: relative; flex: none; isolation: isolate; overflow: hidden;
+    --x: 50%; --y: 50%;
     background: var(--card); border-radius: var(--r-card);
     box-shadow: inset 0 0 0 1px var(--rule-soft);
     padding: 11px 12px 12px;
     display: flex; flex-direction: column; gap: 8px;
-    transition: background .15s, box-shadow .15s;
+    transform: translateZ(0);
+    transition: background .15s, box-shadow .15s,
+      transform .32s cubic-bezier(.32, .72, 0, 1);
     user-select: text; -webkit-user-select: text;
   }
-  .card:hover { background: var(--card-hover);
-    box-shadow: inset 0 0 0 1px var(--rule); }
+  /* Hover: the card lifts a hair on the site's spring curve. Lifting reads as
+     focus, not as a shadow, so no elevation is painted. */
+  .card:hover {
+    background: var(--card-hover);
+    box-shadow: inset 0 0 0 1px var(--rule);
+    transform: translateY(-2px);
+  }
+  .card:active { transform: translateY(-1px); transition-duration: .1s; }
+
+  /* Sheen: a soft wash of ink that follows the pointer, drawn under the
+     content. It is a tint of the existing ink token — no new hue, no glow. */
+  .card::before {
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    background: radial-gradient(220px circle at var(--x) var(--y),
+      color-mix(in srgb, var(--ink) 9%, transparent), transparent 62%);
+    opacity: 0; transition: opacity .22s ease-out;
+  }
+  .card:hover::before { opacity: 1; }
+  /* A top hairline highlight, like the rim light on the site's screenshots. */
+  .card::after {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 1px; z-index: -1;
+    pointer-events: none; opacity: 0; transition: opacity .22s ease-out;
+    background: linear-gradient(90deg, transparent,
+      color-mix(in srgb, var(--ink) 22%, transparent) 50%, transparent);
+  }
+  .card:hover::after { opacity: 1; }
 
   /* Motion, Rex-site style: one quiet rise when a card first appears, nothing
      looping. Live state is already carried by the spinner and the status word,
      so the surface itself stays still. Entrance only — a card that is already
      on the board never re-animates when the board repaints. */
   @keyframes cardRise {
-    from { opacity: 0; transform: translateY(6px); }
+    from { opacity: 0; transform: translateY(8px) scale(.985); }
     to   { opacity: 1; transform: none; }
   }
   .card.enter {
-    animation: cardRise 480ms cubic-bezier(.16, 1, .3, 1) both;
+    animation: cardRise 520ms cubic-bezier(.32, .72, 0, 1) backwards;
     animation-delay: var(--enter-delay, 0ms);
   }
+  /* A lane change is an event, so the border speaks exactly once: the card's
+     own accent hairline fades in and settles. No loop, no pulse. */
+  @keyframes laneFlash {
+    from { opacity: 1; }
+    to   { opacity: 0; }
+  }
+  .card.lane-flash::after {
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    border-radius: inherit; height: auto;
+    box-shadow: inset 0 0 0 1px var(--flash, var(--ink));
+    opacity: 0;
+    animation: laneFlash 900ms cubic-bezier(.16, 1, .3, 1) both;
+  }
+  @keyframes progressGrow {
+    from { transform: scaleX(0); }
+    to   { transform: scaleX(1); }
+  }
+  .card.enter .progress i {
+    transform-origin: left center;
+    animation: progressGrow 620ms cubic-bezier(.16, 1, .3, 1) backwards;
+    animation-delay: calc(var(--enter-delay, 0ms) + 120ms);
+  }
   @media (prefers-reduced-motion: reduce) {
-    .card.enter { animation: none; }
+    .card.enter, .card.lane-flash::after, .card.enter .progress i { animation: none; }
+    .card:hover { transform: none; }
   }
   .card.attention {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-needs-you) 42%, transparent); }
@@ -298,7 +350,8 @@
 
   .progress { height: 3px; border-radius: 2px; background: var(--rule-soft);
     overflow: hidden; margin: 0 0 0 29px; }
-  .progress i { display: block; height: 100%; border-radius: 2px; background: var(--status-working); }
+  .progress i { display: block; height: 100%; border-radius: 2px; background: var(--status-working);
+    transition: width .45s cubic-bezier(.32, .72, 0, 1); }
 
   /* ── host error strip ── */
   .host-err { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; }
@@ -518,6 +571,8 @@
   let celebrateTimer = null;
   // block ids already painted at least once, so the entrance rise plays once.
   const seenCards = new Set();
+  // block ids whose lane just changed, so their border flashes once.
+  let flashCards = new Map();
 
   // ── helpers ──────────────────────────────────────────────────────────
 
@@ -604,6 +659,14 @@
   const GLYPH_DOT = '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="2.4" fill="currentColor"/></svg>';
 
   const BLOCKED_WORD = { permission: 'Permission', question: 'Question', auth: 'Auth' };
+
+  // Border tint for the one-shot lane-change flash, one token per lane.
+  const LANE_TINT = {
+    working: 'var(--status-working)',
+    needs: 'var(--status-needs-you)',
+    failed: 'var(--status-exited)',
+    done: 'var(--status-ready)',
+  };
 
   function statusLine(card) {
     const lane = card.lane;
@@ -746,6 +809,14 @@
       if (!cards.some((c) => c.block_id === id)) seenCards.delete(id);
     }
 
+    // Bars are rewritten with the board, so a bar that changes width would snap.
+    // Remember where each one was, and glide from there after the repaint.
+    const prevBars = new Map();
+    for (const art of $('board').querySelectorAll('.card[data-block]')) {
+      const bar = art.querySelector('.progress i');
+      if (bar) prevBars.set(art.getAttribute('data-block'), bar.style.width);
+    }
+
     let html = '';
     for (const lane of LANES) {
       const list = byLane[lane.id];
@@ -755,16 +826,58 @@
         '<span class="lane-count">' + list.length + '</span></div>' +
         '<div class="lane-body">' +
         (list.length ? list.map((c, i) => {
-          const one = cardHtml(c);
-          if (!fresh.has(c.block_id || '')) return one;
+          const id = c.block_id || '';
+          const flash = flashCards.get(id);
+          const isFresh = fresh.has(id);
           // 40ms stagger, capped so a busy lane never crawls in.
           const delay = Math.min(i, 6) * 40;
-          return one.replace('<article class="card', '<article style="--enter-delay:' + delay +
-            'ms" class="card enter');
+          const cls = ['card'];
+          if (isFresh) cls.push('enter');
+          if (flash) cls.push('lane-flash');
+          if (cls.length === 1) return cardHtml(c);
+
+          const vars = [];
+          if (flash) vars.push('--flash: ' + (LANE_TINT[flash] || 'var(--ink)'));
+          if (isFresh) vars.push('--enter-delay: ' + delay + 'ms');
+          const tag = '<article' + (vars.length ? ' style="' + vars.join('; ') + '"' : '') +
+            ' class="' + cls.join(' ') + '"';
+          return cardHtml(c).replace('<article class="card"', tag);
         }).join('') : '<div class="lane-empty">空</div>') +
         '</div></section>';
     }
     $('board').innerHTML = html;
+
+    // Glide a bar that only changed its number, from the width it had to the
+    // width it now reports. Fresh cards already animate in via progressGrow.
+    for (const art of $('board').querySelectorAll('.card[data-block]')) {
+      const id = art.getAttribute('data-block');
+      const bar = art.querySelector('.progress i');
+      if (!bar || art.classList.contains('enter')) continue;
+      const from = prevBars.get(id);
+      const to = bar.style.width;
+      if (from == null || from === to) continue;
+      bar.style.transition = 'none';
+      bar.style.width = from;
+      // Flush the style so the next write is seen as a change, not as one
+      // assignment; without it the browser never starts the transition.
+      void bar.offsetWidth;
+      bar.style.transition = '';
+      bar.style.width = to;
+    }
+
+    // Pointer-following sheen: only overwrite --x / --y while the pointer is
+    // over a card, so the resting position stays neutral.
+    for (const card of $('board').querySelectorAll('.card')) {
+      card.addEventListener('pointermove', (e) => {
+        const r = card.getBoundingClientRect();
+        card.style.setProperty('--x', ((e.clientX - r.left) / r.width * 100).toFixed(1) + '%');
+        card.style.setProperty('--y', ((e.clientY - r.top) / r.height * 100).toFixed(1) + '%');
+      });
+      card.addEventListener('pointerleave', () => {
+        card.style.removeProperty('--x');
+        card.style.removeProperty('--y');
+      });
+    }
 
     // Host capsules filter the board, the same way the toolbar segment does.
     for (const pill of $('board').querySelectorAll('[data-host-pill]')) {
@@ -948,11 +1061,14 @@
   // sight of a card is not a completion, and re-sent snapshots are silent.
   function detectCompletions() {
     const finished = [];
+    const moved = new Map();
     for (const c of state.cards) {
       const before = prevLanes.get(c.block_id);
+      if (before && before !== c.lane) moved.set(c.block_id, c.lane);
       if (c.lane === 'done' && before && before !== 'done') finished.push(c);
     }
     prevLanes = new Map(state.cards.map((c) => [c.block_id, c.lane]));
+    flashCards = moved;
     return finished;
   }
 

@@ -14,7 +14,7 @@ Five lanes, in fixed order, chosen because *attention* is the primary axis:
 | Lane | Meaning | Color token |
 | --- | --- | --- |
 | Working | reported `working` | `--status-working` |
-| Needs you | reported `blocked` (permission / question / auth) | `--status-needs-you` |
+| Needs you | reported `blocked` (permission / question / auth) | `--status-needs-you` (amber) |
 | Failed | reported `error` | `--status-exited` |
 | Done | reported `done` or `idle` | `--status-ready` |
 | Unknown | an agent process with no OSC 7501 report | `--status-unknown` |
@@ -149,7 +149,7 @@ The panel is the same board compressed to one line per card:
 
 - Left: status glyph + agent name (10 columns) + status word + detail.
 - Right: degrades `cwd · host · session` → `cwd` → nothing as width shrinks.
-- Colors are 256-color approximations of the same tokens (111 working, 209
+- Colors are 256-color approximations of the same tokens (111 working, 185
   needs, 203 failed, 114 done, 245 unknown).
 - CJK is measured as two cells everywhere; `…` marks truncation.
 - Fits `height` lines exactly, ending in `… 还有 N 张卡片` when cards overflow.

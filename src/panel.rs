@@ -10,7 +10,7 @@ const BOLD: &str = "\x1b[1m";
 
 // Semantic colors, the same hues as the web tokens.
 const C_WORKING: &str = "\x1b[38;5;111m";
-const C_NEEDS: &str = "\x1b[38;5;209m";
+const C_NEEDS: &str = "\x1b[38;5;185m";
 const C_FAILED: &str = "\x1b[38;5;203m";
 const C_DONE: &str = "\x1b[38;5;114m";
 const C_UNKNOWN: &str = "\x1b[38;5;245m";
