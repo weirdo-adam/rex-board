@@ -90,7 +90,6 @@ Field notes:
 | `cards[].detected` | `program_status` (reported) or `process` (argv0 fallback) |
 | `cards[].kind` | Blocked sub-type: `permission`, `question`, `auth` |
 | `cards[].updated_at` | RFC 3339 report time, if the program gave one |
-| `cards[].since_ms` | Unix ms when the collector first saw the card in its current lane; drives the running duration on live cards (0 = unknown) |
 
 Cards are sorted by lane order (`working`, `needs`, `failed`, `done`,
 `unknown`), then newest report first, then session name.

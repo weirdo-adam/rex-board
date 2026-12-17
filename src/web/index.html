@@ -310,7 +310,6 @@
   .foot-right { margin-left: auto; flex: none; color: var(--text-passive);
     font-variant-numeric: tabular-nums; font-size: 10.5px; display: inline-flex;
     align-items: center; gap: 5px; }
-  .foot-right .dur { color: var(--text-muted); font-size: 10.5px; }
 
   .spinner { width: 11px; height: 11px; border-radius: 50%;
     border: 1.5px solid color-mix(in srgb, var(--status-working) 32%, transparent);
@@ -677,39 +676,6 @@
     '</div>';
   }
 
-  // Elapsed time in the current lane, derived from since_ms (falling back to
-  // the report time). Live cards show it as a plain running duration.
-  function elapsedMs(sinceMs, iso) {
-    let start = sinceMs || 0;
-    if (!start && iso) start = Date.parse(iso) || 0;
-    if (!start) return 0;
-    return Math.max(0, Date.now() - start);
-  }
-
-  function durText(ms) {
-    const secs = Math.floor(ms / 1000);
-    if (secs < 60) return secs + 's';
-    const mins = Math.floor(secs / 60);
-    const rem = secs % 60;
-    if (mins < 60) return rem && mins < 10 ? mins + 'm ' + rem + 's' : mins + 'm';
-    const hrs = Math.floor(mins / 60);
-    return hrs + 'h ' + (mins % 60) + 'm';
-  }
-
-  // Footer right: live lanes tick a running duration; settled lanes show how
-  // long ago they last reported.
-  function footRightHtml(card) {
-    const live = card.lane === 'working' || card.lane === 'needs';
-    const iso = card.updated_at;
-    if (live) {
-      const ms = elapsedMs(card.since_ms, iso);
-      return '<span class="dur" data-live="1" data-since="' + (card.since_ms || 0) +
-        '" data-iso="' + esc(iso || '') + '">' + esc(durText(ms)) + '</span>';
-    }
-    return '<span class="dur" data-since="' + (card.since_ms || 0) +
-      '" data-iso="' + esc(iso || '') + '">' + esc(relTime(iso)) + '</span>';
-  }
-
   // Only a task that reports a real numeric progress gets a bar.
   function gaugeHtml(card) {
     if (card.progress == null) return '';
@@ -736,7 +702,7 @@
       '</div>' +
       gaugeHtml(card) +
       '<div class="card-foot">' + status +
-        '<span class="foot-right">' + footRightHtml(card) + '</span>' +
+        '<span class="foot-right">' + esc(relTime(card.updated_at)) + '</span>' +
       '</div>' +
     '</article>';
   }
@@ -1042,18 +1008,10 @@
     };
   }
 
-  // Advance the running durations once a second; a full re-render for relative
-  // times only when a snapshot is stale.
-  function tick() {
-    const now = Date.now();
-    for (const dur of document.querySelectorAll('.dur[data-live="1"]')) {
-      const ms = elapsedMs(Number(dur.getAttribute('data-since')) || 0,
-        dur.getAttribute('data-iso') || '');
-      dur.textContent = durText(ms);
-    }
-    if (now - lastRender > 20000 && state.generated_at) render();
-  }
-  setInterval(tick, 1000);
+  // Refresh relative times even when no event arrives.
+  setInterval(() => {
+    if (Date.now() - lastRender > 20000 && state.generated_at) render();
+  }, 10000);
 
   refreshMenu = $('refreshMenu');
   refreshBtn = $('refreshBtn');

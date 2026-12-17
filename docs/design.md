@@ -66,11 +66,11 @@ on that page loops, and no scale ever goes past 1.0. The board follows that:
   board never re-animate on a repaint, so an SSE update that only changes a
   timestamp moves nothing. `seenCards` tracks which `block_id`s have been
   painted.
-- **No loop.** There is no idle animation on a card, and no synthetic gauge.
-  Live state is carried by the spinner, the status word and the running
-  duration; a breathing border on every card read as decoration and made a
-  busy board shimmer, and a derived "heat" bar was invented data the agent
-  never reported.
+- **No loop.** There is no idle animation on a card, and no synthetic gauge or
+  derived timer. Live state is carried by the spinner and the status word;
+  the footer shows when the agent last reported (`12s ago`, `刚刚`). A
+  breathing border read as decoration, and a "heat" bar or a lane-duration
+  clock would have been invented data the agent never reported.
 - **Hover.** `background` / `border-color` only, 150ms, instant enough to feel
   like a native control.
 - `prefers-reduced-motion: reduce` drops the entrance.
