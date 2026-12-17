@@ -31,6 +31,8 @@ Do:
 - Let **state names be words**: "Working", "Permission", "Failed", "Done",
   "No status".
 - Keep the **panel and the page in agreement** — same lanes, same wording.
+- Let a card **breathe**: a slow hairline breath over its own surface, tinted by
+  its lane, each card out of phase (see below).
 
 Don't:
 
@@ -49,6 +51,22 @@ Don't:
 - Tabular numerals for counts and elapsed times.
 - Card padding 11px, gap 8px, lane gutter 10px — dense enough to fit eight
   cards on one screen at 1000px height.
+
+## Card breathing
+
+Every lane card carries a slow, low-contrast breath so the board reads as live
+without a single moving widget or counter:
+
+- painted on `.card::after` (`inset: -1px`, inherited radius) as a 1px border
+  plus a 4% wash of the lane's semantic token — the flat card surface, the hover
+  state and the status border are untouched;
+- `breathe` goes `opacity 0 → 1 → 0` with `ease-in-out`; duration is per lane —
+  Working 3.4s, Needs you 2.4s (the fastest, because it wants attention),
+  Failed 3s, Done 6s, Unknown 7s;
+- each card gets a negative `--breath-delay` hashed from its `block_id`, so
+  neighbours are never in step;
+- `prefers-reduced-motion: reduce` turns the animation off and leaves the card
+  static.
 
 ## Chrome (macOS-native)
 

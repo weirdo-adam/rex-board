@@ -195,6 +195,7 @@
 
   /* ── card: flat inset-grouped surface, hairline only ── */
   .card {
+    position: relative;
     background: var(--bg-secondary); border: 1px solid var(--border);
     border-radius: var(--radius-card); padding: 11px 11px 9px;
     display: flex; flex-direction: column; gap: 7px; flex: none;
@@ -204,6 +205,44 @@
   .card:hover { background: var(--bg-tertiary); border-color: var(--border-strong); }
   .card.attention { border-color: color-mix(in srgb, var(--status-needs-you) 42%, transparent); }
   .card.failed { border-color: color-mix(in srgb, var(--status-exited) 36%, transparent); }
+
+  /* Breathing: a slow hairline breath over the card, tinted by its lane, each
+     card out of phase with its neighbours. Painted on a pseudo-element so the
+     flat surface, the hover state and the status border stay untouched. */
+  .card::after {
+    content: ""; position: absolute; inset: -1px; border-radius: inherit;
+    pointer-events: none; opacity: 0;
+    border: 1px solid var(--breath-tone, var(--border-strong));
+    background: color-mix(in srgb, var(--breath-tone, transparent) 4%, transparent);
+    animation: breathe var(--breath-dur, 4s) ease-in-out var(--breath-delay, 0ms) infinite;
+  }
+  @keyframes breathe {
+    0%, 100% { opacity: 0; }
+    50% { opacity: 1; }
+  }
+  .card[data-lane="working"] {
+    --breath-tone: color-mix(in srgb, var(--status-working) 30%, transparent);
+    --breath-dur: 3.4s;
+  }
+  .card[data-lane="needs"] {
+    --breath-tone: color-mix(in srgb, var(--status-needs-you) 38%, transparent);
+    --breath-dur: 2.4s;
+  }
+  .card[data-lane="failed"] {
+    --breath-tone: color-mix(in srgb, var(--status-exited) 32%, transparent);
+    --breath-dur: 3s;
+  }
+  .card[data-lane="done"] {
+    --breath-tone: color-mix(in srgb, var(--status-ready) 22%, transparent);
+    --breath-dur: 6s;
+  }
+  .card[data-lane="unknown"] {
+    --breath-tone: color-mix(in srgb, var(--text-primary) 12%, transparent);
+    --breath-dur: 7s;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card::after { animation: none; opacity: 0; }
+  }
 
   .card-top { display: flex; align-items: flex-start; gap: 9px; }
   .avatar { width: 20px; height: 20px; flex: none; margin-top: 0.5px;
@@ -595,7 +634,9 @@
     const session = card.session || '';
     const host = card.host_display || card.host || '';
 
-    return '<article class="' + cls.join(' ') + '" data-block="' + esc(card.block_id) + '">' +
+    return '<article class="' + cls.join(' ') + '" data-block="' + esc(card.block_id) +
+      '" data-lane="' + esc(card.lane || 'unknown') +
+      '" style="--breath-delay:' + breathDelay(card.block_id || '') + 'ms">' +
       '<div class="card-top">' + avatar +
         '<h2 class="title">' + esc(title) + '</h2>' +
       '</div>' +
@@ -610,6 +651,13 @@
         '<span class="foot-right">' + esc(relTime(card.updated_at)) + '</span>' +
       '</div>' +
     '</article>';
+  }
+
+  // Deterministic per-card phase so the breaths never march in lockstep.
+  function breathDelay(id) {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 1000;
+    return -Math.round((h / 1000) * 4000);
   }
 
   // ── render ───────────────────────────────────────────────────────────
