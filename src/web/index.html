@@ -48,12 +48,6 @@
     --status-exited: #ff5d52;
     --status-unknown: #8e8e93;
 
-    /* Elapsed-time flame gauge: four stages, heating up as a task runs. */
-    --flame-1: #ffc45c;
-    --flame-2: #ff9a3d;
-    --flame-3: #ff6b33;
-    --flame-4: #ff4435;
-
     --radius-control: 7px;
     --radius-card: 8px;
     --radius-window: 10px;
@@ -243,7 +237,7 @@
   .card:hover { background: var(--bg-tertiary); border-color: var(--border-strong); }
 
   /* Motion, Rex-site style: one quiet rise when a card first appears, nothing
-     looping. Live state is already carried by the spinner and the flame gauge,
+     looping. Live state is already carried by the spinner and the status word,
      so the surface itself stays still. Entrance only — a card that is already
      on the board never re-animates when the board repaints. */
   @keyframes cardRise {
@@ -256,7 +250,6 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .card.enter { animation: none; }
-    .flame .fs > i { transition: none; }
   }
   .card.attention { border-color: color-mix(in srgb, var(--status-needs-you) 42%, transparent); }
   .card.failed { border-color: color-mix(in srgb, var(--status-exited) 36%, transparent); }
@@ -301,21 +294,6 @@
   .host-pill[aria-pressed="true"] { background: var(--thumb-bg); color: var(--text-primary);
     box-shadow: inset 0 0 0 1px var(--border-strong); }
 
-  /* Flame gauge: a full-width bar of four stages, each its own heat, filling
-     as the lane entry ages (1m / 5m / 15m / 60m). One continuous 4px bar: the
-     stages touch so it reads as a single gauge, not a row of pills. */
-  .flame { display: flex; gap: 0; height: 4px; width: 100%;
-    border-radius: 2px; overflow: hidden; }
-  .flame .fs { flex: 1; overflow: hidden;
-    background: color-mix(in srgb, var(--seg, var(--text-passive)) 14%, transparent); }
-  .flame .fs > i { display: block; height: 100%; width: 0;
-    background: var(--seg, var(--text-passive));
-    transition: width 900ms cubic-bezier(.32, .72, 0, 1); }
-  .flame .fs.s1 { --seg: var(--flame-1); }
-  .flame .fs.s2 { --seg: var(--flame-2); }
-  .flame .fs.s3 { --seg: var(--flame-3); }
-  .flame .fs.s4 { --seg: var(--flame-4); }
-
   .card-foot { display: flex; align-items: center; gap: 8px; padding-top: 7px;
     border-top: 1px solid var(--separator); font-size: 11px; }
   .status { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto;
@@ -333,7 +311,6 @@
     font-variant-numeric: tabular-nums; font-size: 10.5px; display: inline-flex;
     align-items: center; gap: 5px; }
   .foot-right .dur { color: var(--text-muted); font-size: 10.5px; }
-  .foot-right .flame-glyph { width: 10px; height: 10px; flex: none; }
 
   .spinner { width: 11px; height: 11px; border-radius: 50%;
     border: 1.5px solid color-mix(in srgb, var(--status-working) 32%, transparent);
@@ -700,28 +677,13 @@
     '</div>';
   }
 
-  // Elapsed time in the current lane → the flame gauge: four stages that heat
-  // up at 1m / 5m / 15m / 60m, each stage a hotter colour, so a task that has
-  // been running for ages reads as a hot bar without any number shouting.
-  const FLAME_STAGES = [60e3, 300e3, 900e3, 3600e3];
-
+  // Elapsed time in the current lane, derived from since_ms (falling back to
+  // the report time). Live cards show it as a plain running duration.
   function elapsedMs(sinceMs, iso) {
     let start = sinceMs || 0;
     if (!start && iso) start = Date.parse(iso) || 0;
     if (!start) return 0;
     return Math.max(0, Date.now() - start);
-  }
-
-  function flameHtml(ms) {
-    let left = ms;
-    let html = '<span class="flame" aria-hidden="true">';
-    for (let i = 0; i < 4; i++) {
-      const span = FLAME_STAGES[i] - (i === 0 ? 0 : FLAME_STAGES[i - 1]);
-      const fill = Math.max(0, Math.min(1, left / span));
-      left = Math.max(0, left - span);
-      html += '<span class="fs s' + (i + 1) + '"><i style="width:' + (fill * 100).toFixed(1) + '%"></i></span>';
-    }
-    return html + '</span>';
   }
 
   function durText(ms) {
@@ -734,45 +696,25 @@
     return hrs + 'h ' + (mins % 60) + 'm';
   }
 
-  const GLYPH_FLAME = '<svg viewBox="0 0 12 12" fill="currentColor">' +
-    '<path d="M6.6 1.2c.2 1.9 1.6 2.6 2.1 3.9.9 2.2-.4 4.4-2.7 4.4-2.2 0-3.6-1.6-3.4-3.6.1-1.2.8-1.9 1.4-2.4.1.8.5 1.3 1 1.5C4.9 3.5 5.6 2.4 6.6 1.2Z"/>' +
-    '<path d="M6.2 8.2c1 0 1.7.7 1.7 1.7 0 1.1-.8 1.9-1.9 1.9s-1.9-.8-1.9-1.9c0-.9.7-1.7 1.6-1.7Z" opacity=".55"/></svg>';
-
-  // How hot the task has gotten, as a stage index 0..3.
-  function flameStage(ms) {
-    let i = 0;
-    for (let k = 0; k < 4; k++) if (ms >= FLAME_STAGES[k]) i = k;
-    return i;
-  }
-
-  // Footer right: live lanes show a flame glyph tinted by the current stage
-  // plus the running duration; settled lanes show how long they have sat there.
+  // Footer right: live lanes tick a running duration; settled lanes show how
+  // long ago they last reported.
   function footRightHtml(card) {
     const live = card.lane === 'working' || card.lane === 'needs';
     const iso = card.updated_at;
     if (live) {
       const ms = elapsedMs(card.since_ms, iso);
-      const idx = flameStage(ms) + 1;
-      return '<span class="flame-glyph" style="color:var(--flame-' + idx + ')">' + GLYPH_FLAME + '</span>' +
-        '<span class="dur" data-live="1" data-since="' + (card.since_ms || 0) +
+      return '<span class="dur" data-live="1" data-since="' + (card.since_ms || 0) +
         '" data-iso="' + esc(iso || '') + '">' + esc(durText(ms)) + '</span>';
     }
     return '<span class="dur" data-since="' + (card.since_ms || 0) +
       '" data-iso="' + esc(iso || '') + '">' + esc(relTime(iso)) + '</span>';
   }
 
-  // The gauge row: for a live lane it is the stage bar; a task that reports a
-  // numeric progress keeps its plain bar instead (a number beats a proxy).
+  // Only a task that reports a real numeric progress gets a bar.
   function gaugeHtml(card) {
-    const live = card.lane === 'working' || card.lane === 'needs';
-    if (card.progress != null && (live || card.lane === 'working')) {
-      return '<div class="progress"><i style="width:' +
-        Math.max(0, Math.min(100, card.progress)) + '%"></i></div>';
-    }
-    if (!live) return '';
-    const ms = elapsedMs(card.since_ms, card.updated_at);
-    return flameHtml(ms).replace('class="flame"',
-      'class="flame" data-since="' + (card.since_ms || 0) + '" data-iso="' + esc(card.updated_at || '') + '"');
+    if (card.progress == null) return '';
+    return '<div class="progress"><i style="width:' +
+      Math.max(0, Math.min(100, card.progress)) + '%"></i></div>';
   }
 
   function cardHtml(card) {
@@ -1100,30 +1042,14 @@
     };
   }
 
-  // Advance the running durations and the flame gauges once a second; a full
-  // re-render for relative times only when a snapshot is stale.
+  // Advance the running durations once a second; a full re-render for relative
+  // times only when a snapshot is stale.
   function tick() {
     const now = Date.now();
-    for (const bar of document.querySelectorAll('.flame[data-since]')) {
-      const ms = elapsedMs(Number(bar.getAttribute('data-since')) || 0,
-        bar.getAttribute('data-iso') || '');
-      let left = ms;
-      const segs = bar.children;
-      for (let i = 0; i < segs.length; i++) {
-        const span = FLAME_STAGES[i] - (i === 0 ? 0 : FLAME_STAGES[i - 1]);
-        const fill = Math.max(0, Math.min(1, left / span));
-        left = Math.max(0, left - span);
-        const inner = segs[i].firstElementChild;
-        if (inner) inner.style.width = (fill * 100).toFixed(1) + '%';
-      }
-    }
     for (const dur of document.querySelectorAll('.dur[data-live="1"]')) {
       const ms = elapsedMs(Number(dur.getAttribute('data-since')) || 0,
         dur.getAttribute('data-iso') || '');
       dur.textContent = durText(ms);
-      const card = dur.closest('.card');
-      const glyph = card && card.querySelector('.flame-glyph');
-      if (glyph) glyph.style.color = 'var(--flame-' + (flameStage(ms) + 1) + ')';
     }
     if (now - lastRender > 20000 && state.generated_at) render();
   }

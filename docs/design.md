@@ -66,15 +66,14 @@ on that page loops, and no scale ever goes past 1.0. The board follows that:
   board never re-animate on a repaint, so an SSE update that only changes a
   timestamp moves nothing. `seenCards` tracks which `block_id`s have been
   painted.
-- **No loop.** There is no idle animation on a card. Live state is already
-  carried by the spinner, the status word and the flame gauge; a breathing
-  border on every card read as decoration and made a busy board shimmer.
+- **No loop.** There is no idle animation on a card, and no synthetic gauge.
+  Live state is carried by the spinner, the status word and the running
+  duration; a breathing border on every card read as decoration and made a
+  busy board shimmer, and a derived "heat" bar was invented data the agent
+  never reported.
 - **Hover.** `background` / `border-color` only, 150ms, instant enough to feel
   like a native control.
-- **Flame gauge.** Segment fills carry
-  `transition: width 900ms cubic-bezier(.32, .72, 0, 1)` so the gauge creeps
-  instead of stepping.
-- `prefers-reduced-motion: reduce` drops the entrance and the gauge transition.
+- `prefers-reduced-motion: reduce` drops the entrance.
 
 ## Chrome (macOS-native)
 
