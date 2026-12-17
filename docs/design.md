@@ -3,7 +3,9 @@
 The board is an **operations overview, not a KPI dashboard**. It answers one
 question — "what are my agents doing right now, and which ones need me?" — and
 nothing else. The visual rules come from Orchestrator's `DESIGN.md`, which is
-the authority for anything ambiguous here.
+the authority for anything ambiguous here; the surface palette, shape and
+motion come from superlogical.com/rex (paper/ink, panes lifted off the paper,
+white pill controls, two easing curves and no loops).
 
 ## Shape
 
@@ -15,7 +17,7 @@ Five lanes, in fixed order, chosen because *attention* is the primary axis:
 | Needs you | reported `blocked` (permission / question / auth) | `--status-needs-you` |
 | Failed | reported `error` | `--status-exited` |
 | Done | reported `done` or `idle` | `--status-ready` |
-| Unknown | an agent process with no OSC 7501 report | `--text-muted` |
+| Unknown | an agent process with no OSC 7501 report | `--status-unknown` |
 
 "Needs you" sits next to "Working" on purpose: a blocked agent is the thing a
 person must act on, so it must be visible without scrolling or hovering.
@@ -26,7 +28,7 @@ Do:
 
 - Use **semantic color** for status only — lane swatches, lane names, status
   words and their glyphs.
-- Use **hairline borders** (`--border`, `--border-strong`) to separate surfaces.
+- Use **hairline borders** (`--rule`, `--rule-soft`) to separate surfaces.
 - Keep the **card flat**: one background, one border, one radius.
 - Let **state names be words**: "Working", "Permission", "Failed", "Done",
   "No status".
@@ -47,11 +49,13 @@ Don't:
 ## Typography & density
 
 - System stack: `-apple-system` / SF Pro Text, with PingFang SC for Chinese.
-- 13px base, 13px card titles at 600, 11–11.5px for metadata.
-- Monospace (`SF Mono` / `ui-monospace`) only for paths, `argv0` and host keys.
+- 13px base, 13px card titles at 600, 11–11.5px for metadata, tight tracking
+  (`-0.01em`–`-0.022em`) as on the Rex site.
+- Monospace (`JetBrains Mono` / `SF Mono` / `ui-monospace`) only for paths,
+  `argv0` and host keys.
 - Tabular numerals for counts and elapsed times.
-- Card padding 11px, gap 8px, lane gutter 10px — dense enough to fit eight
-  cards on one screen at 1000px height.
+- Card padding 11px 12px, gap 6px between cards, lane gutter 8px, panes over
+  6px gaps — dense enough to fit eight cards on one screen at 1000px height.
 
 ## Motion
 
@@ -75,21 +79,29 @@ on that page loops, and no scale ever goes past 1.0. The board follows that:
   like a native control.
 - `prefers-reduced-motion: reduce` drops the entrance.
 
-## Chrome (macOS-native)
+## Chrome
 
-The page is dressed as a document window, not a web app:
+The page is a flat board on one paper surface — no window frame, no traffic
+lights, no glass:
 
-- a unified toolbar (no traffic lights — the page is not a window frame) holding
-  the brand mark, host segment control, refresh popup, theme popup, and the live
+- `--paper` full-bleed; lanes sit on it as panes (`--pane`, 1.5% ink over
+  paper) with a 14px radius and a 6px gap between them, so the only structure
+  is the gutters;
+- a 54px masthead on the paper, hairline under it, holding the brand mark, the
+  host segment control, the refresh popup, the theme popup and the live
   indicator;
-- a 26px inset status bar at the bottom for the data-source line;
-- system surface tokens with a light-mode variant:
-  `#1c1c1e / #262629 / #303034` dark, `#f4f4f6 / #ffffff / #e9e9ec` light;
-  light is selected by `data-theme` on `<html>`, driven by the theme popup
-  (`跟随系统` / `深色` / `浅色`, persisted in `localStorage`);
-- popup menus (refresh, theme) open downward under their button — never
-  upward, never a native `<select>` — 9px radius, menu surface token, one open
-  at a time, accent-filled hover, check mark on the current item;
+- a 28px status bar at the bottom for the data-source line, hairline above it;
+- tokens are a single paper/ink pair mixed with `color-mix`, so dark and light
+  are the same design inverted rather than two palettes:
+  `--paper #10120f` / `--ink #ececea` dark, `--paper #f5f5f4` / `--ink #181d16`
+  light. Light is selected by `data-theme` on `<html>`, driven by the theme
+  popup (`跟随系统` / `深色` / `浅色`, persisted in `localStorage`);
+- **pill controls**: the host filter is an ink pill inside a soft track
+  (`--control`), secondary controls (refresh, theme) are soft pills; the host
+  capsule on a card is the same object at a smaller size, so one tap filters;
+- **menus** (refresh, theme) open downward under their button — never upward,
+  never a native `<select>` — 12px radius, `--menu-bg` surface, one open at a
+  time, accent-filled hover, check mark on the current item;
 - focus rings use the system accent (`#0a84ff`) as a 3px halo.
 
 ## Completion pop
@@ -97,7 +109,7 @@ The page is dressed as a document window, not a web app:
 When a card moves into the Done lane, the finished card itself is shown again —
 enlarged and centred for 2.2s:
 
-- a dimming veil over the board (`--bg-primary` at 58%, `cubic-bezier(.45, 0, .25, 1)`);
+- a dimming veil over the board (`--paper` at 60%, `cubic-bezier(.45, 0, .25, 1)`);
 - the card at `min(460px, 100vw - 48px)` with the same fields and wording as the
   lane card: agent mark, title, cwd, session · host capsule, and a green `Done`
   footer row carrying the `msg` detail and elapsed time. Its hairline border is
