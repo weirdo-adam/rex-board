@@ -54,13 +54,28 @@ Don't:
 
 The page is dressed as a document window, not a web app:
 
-- titlebar with traffic lights (decorative — they are not real controls) and a
-  unified toolbar holding the host segment control, refresh popup, and the live
-  indicator;
+- a unified toolbar (no traffic lights — the page is not a window frame) holding
+  the brand mark, host segment control, refresh popup, and the live indicator;
 - a 26px inset status bar at the bottom for the data-source line;
 - system surface tokens with a light-mode variant:
   `#1c1c1e / #262629 / #303034` dark, `#f4f4f6 / #ffffff / #e9e9ec` light;
 - focus rings use the system accent (`#0a84ff`) as a 3px halo.
+
+## Completion celebration
+
+When a card moves into the Done lane, a full-screen overlay plays for 1.75s:
+
+- a dimming veil over the board;
+- a canvas firework — one wide bloom off the centre, then four smaller shells
+  across the window. Rays are drawn with additive blending over a partially
+  cleared frame so each one keeps a short ember tail; colour is
+  `--status-ready`, never a new hue;
+- the tick pops in above a `任务完成` label and the card's name · host.
+
+It is skipped for cards already in Done on first paint, and
+`prefers-reduced-motion: reduce` drops the canvas entirely, leaving a static
+confirmation. Implementation lives in `celebrate()` / `fireworks()` in
+`src/web/index.html`.
 
 Agent brand marks render **bare** — no tile, no ring, no background — exactly as
 in Orchestrator's `AgentAvatar`. Only brands without a mark fall back to a
