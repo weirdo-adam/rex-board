@@ -274,68 +274,80 @@
     border-radius: var(--radius-control); }
   .banner.on { display: flex; }
 
-  /* ── completion celebration (full screen) ── */
+  /* ── completion pop: the finished task card, enlarged and centred ── */
   .celebrate {
     position: fixed; inset: 0; z-index: 60; pointer-events: none;
     display: grid; place-items: center; overflow: hidden;
   }
   .celebrate .veil {
     position: absolute; inset: 0; background: var(--bg-primary); opacity: 0;
-    animation: veil 1500ms ease-out forwards;
+    animation: veil 1900ms ease-out forwards;
   }
   @keyframes veil {
-    0% { opacity: 0; } 12% { opacity: .72; } 70% { opacity: .58; } 100% { opacity: 0; }
+    0% { opacity: 0; } 10% { opacity: .62; } 82% { opacity: .62; } 100% { opacity: 0; }
   }
-  /* Full-screen firework canvas; drawn per frame, no persisted state. */
-  .celebrate .fw { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .celebrate .core {
-    position: relative; display: flex; flex-direction: column; align-items: center;
-    gap: 12px; padding: 0 24px; text-align: center;
-    text-shadow: 0 1px 6px var(--bg-primary), 0 0 14px var(--bg-primary);
+
+  .celebrate .pop {
+    position: relative; width: min(460px, calc(100vw - 48px));
+    background: var(--bg-secondary);
+    border: 1px solid color-mix(in srgb, var(--status-ready) 42%, var(--border));
+    border-radius: 12px; padding: 16px 16px 13px;
+    display: flex; flex-direction: column; gap: 10px;
+    animation: pop 1900ms cubic-bezier(.16,.9,.32,1) forwards;
   }
-  .celebrate .tick {
-    width: 88px; height: 88px; border-radius: 50%;
-    display: grid; place-items: center;
-    background: var(--bg-secondary); color: var(--status-ready);
-    border: 1px solid color-mix(in srgb, var(--status-ready) 48%, transparent);
-    animation: tickPop 1700ms cubic-bezier(.2,1.15,.3,1) forwards;
+  @keyframes pop {
+    0% { opacity: 0; transform: scale(.9) translateY(8px); }
+    9% { opacity: 1; transform: scale(1.015) translateY(0); }
+    15% { transform: scale(1); }
+    84% { opacity: 1; transform: scale(1); }
+    100% { opacity: 0; transform: scale(.985) translateY(-4px); }
   }
-  .celebrate .tick svg { width: 46px; height: 46px; }
-  .celebrate .tick path {
-    stroke-dasharray: 26; stroke-dashoffset: 26;
-    animation: tickDraw 460ms ease-out 170ms forwards;
+
+  .celebrate .pop-top { display: flex; align-items: center; gap: 10px; }
+  .celebrate .pop .avatar { width: 26px; height: 26px; margin: 0; }
+  .celebrate .pop-title {
+    font-size: 16px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.3;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  @keyframes tickPop {
-    0% { transform: scale(.55); opacity: 0; }
-    14% { transform: scale(1.08); opacity: 1; }
-    22% { transform: scale(1); }
-    78% { opacity: 1; }
-    100% { transform: scale(1); opacity: 0; }
+  .celebrate .pop-rows { display: flex; flex-direction: column; gap: 5px; }
+  .celebrate .pop-row {
+    display: flex; align-items: center; gap: 6px; font-size: 12px;
+    color: var(--text-muted); min-width: 0;
   }
-  @keyframes tickDraw { to { stroke-dashoffset: 0; } }
-  .celebrate .label {
-    font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--status-ready);
-    opacity: 0; animation: labelIn 1700ms ease-out forwards;
+  .celebrate .pop-row svg { width: 11px; height: 11px; flex: none; color: var(--text-passive); }
+  .celebrate .pop-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  .celebrate .pop-row .host { font-family: var(--mono); font-size: 11px; flex: none; }
+  .celebrate .pop-row .sep { color: var(--text-passive); opacity: .6; }
+  .celebrate .pop-foot {
+    display: flex; align-items: center; gap: 8px; padding-top: 10px;
+    border-top: 1px solid var(--separator);
   }
-  .celebrate .who {
-    font-size: 13px; color: var(--text-muted); max-width: 60ch;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    opacity: 0; animation: labelIn 1700ms ease-out 60ms forwards;
+  .celebrate .pop-done {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 13px; font-weight: 600; color: var(--status-ready);
+    min-width: 0;
   }
-  @keyframes labelIn {
-    0% { opacity: 0; transform: translateY(6px); }
-    16% { opacity: 1; transform: translateY(0); }
-    78% { opacity: 1; }
-    100% { opacity: 0; transform: translateY(-4px); }
+  .celebrate .pop-done .glyph { width: 12px; height: 12px; flex: none; display: grid;
+    place-items: center; }
+  .celebrate .pop-done .glyph svg { width: 12px; height: 12px; }
+  .celebrate .pop-done .detail { color: var(--text-muted); font-weight: 400;
+    font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .celebrate .pop-time {
+    margin-left: auto; flex: none; font-size: 11px; color: var(--text-passive);
+    font-variant-numeric: tabular-nums;
   }
-  /* Reduced motion: no travel, no ring — just a short, still confirmation. */
+  .celebrate .pop-more {
+    font-size: 12px; color: var(--text-muted); text-align: center;
+  }
+
+  /* Reduced motion: no scale travel — the card just appears and fades. */
   @media (prefers-reduced-motion: reduce) {
-    .celebrate .fw { display: none; }
-    .celebrate .veil { animation: veil 1600ms step-end forwards; }
-    .celebrate .tick, .celebrate .label, .celebrate .who {
-      animation: none; opacity: 1;
+    .celebrate .veil { animation: veil 1900ms step-end forwards; }
+    .celebrate .pop { animation: popStill 1900ms ease-out forwards; }
+    @keyframes popStill {
+      0% { opacity: 0; } 8% { opacity: 1; } 86% { opacity: 1; } 100% { opacity: 0; }
     }
-    .celebrate .tick path { animation: none; stroke-dashoffset: 0; }
   }
 
   /* ── status bar ── */
@@ -732,127 +744,47 @@
     'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
     '<path d="M5 12.5 10.2 17.7 19 8.9"/></svg>';
 
-  // Firework bursts rendered on a canvas over the whole window. Green keeps
-  // the semantic meaning (Done) instead of turning the board into confetti.
-  function fireworks(box) {
-    if (!box || box.querySelector('.fw')) return;
-    const canvas = document.createElement('canvas');
-    canvas.className = 'fw';
-    const core = box.querySelector('.core');
-    box.insertBefore(canvas, core);
-    const ctx = canvas.getContext && canvas.getContext('2d');
-    if (!ctx) { canvas.remove(); return; }
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const W = box.clientWidth, H = box.clientHeight;
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-    ctx.scale(dpr, dpr);
-
-    const ready = getComputedStyle(document.documentElement)
-      .getPropertyValue('--status-ready').trim() || '#30d158';
-    const sparks = [];
-    let t0 = null, raf = null;
-
-    // Shells: a wide bloom off the tick, then three smaller ones spread
-    // across the window so the whole screen reads as celebrating.
-    const bursts = [
-      { at: 120, x: W * 0.5, y: H * 0.46, n: 42, speed: 420, radius: 40 },
-      { at: 300, x: W * 0.24, y: H * 0.34, n: 26, speed: 300, radius: 20 },
-      { at: 420, x: W * 0.76, y: H * 0.62, n: 26, speed: 300, radius: 20 },
-      { at: 540, x: W * 0.62, y: H * 0.24, n: 22, speed: 260, radius: 16 },
-      { at: 600, x: W * 0.36, y: H * 0.72, n: 22, speed: 260, radius: 16 },
-    ];
-    const live = bursts.slice();
-    let last = 0;
-
-    function emit(b) {
-      for (let i = 0; i < b.n; i++) {
-        // Two skewed rings: a dense core ring and a sparser outer shell.
-        const a = (i / b.n) * Math.PI * 2 + Math.random() * 0.22;
-        const ring = i % 3 === 0 ? 1 : 0.62;
-        const sp = b.speed * ring * (0.82 + Math.random() * 0.36);
-        sparks.push({
-          x: b.x + Math.cos(a) * b.radius, y: b.y + Math.sin(a) * b.radius,
-          px: b.x, py: b.y,
-          vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
-          life: 700 + Math.random() * 620, age: 0,
-          size: 1.5 + Math.random() * 1.4,
-        });
-      }
-    }
-
-    function frame(now) {
-      if (t0 === null) t0 = now;
-      const t = now - t0;
-      const dt = Math.min((now - last) / 1000, 0.05);
-      last = now;
-
-      for (let i = live.length - 1; i >= 0; i--) {
-        if (t >= live[i].at) { emit(live[i]); live.splice(i, 1); }
-      }
-
-      // Fade the previous frame instead of clearing it: embers keep a short
-      // tail, which is what makes it read as a firework rather than dots.
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
-      ctx.fillRect(0, 0, W, H);
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.lineCap = 'round';
-      for (let i = sparks.length - 1; i >= 0; i--) {
-        const p = sparks[i];
-        p.age += dt * 1000;
-        if (p.age >= p.life) { sparks.splice(i, 1); continue; }
-        p.px = p.x; p.py = p.y;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.vy += 120 * dt;          // gravity
-        p.vx *= 1 - 0.75 * dt;     // drag
-        p.vy *= 1 - 0.75 * dt;
-        const k = p.age / p.life;
-        const alpha = Math.max(0, 1 - k * k);
-        ctx.globalAlpha = alpha * 0.95;
-        ctx.strokeStyle = ready;
-        ctx.lineWidth = p.size * (1 - k * 0.4);
-        ctx.beginPath();
-        ctx.moveTo(p.px, p.py);
-        ctx.lineTo(p.x, p.y);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = 'source-over';
-
-      if (live.length || sparks.length) raf = requestAnimationFrame(frame);
-      else canvas.remove();
-    }
-    raf = requestAnimationFrame(frame);
-    setTimeout(() => { if (raf) cancelAnimationFrame(raf); canvas.remove(); }, 1700);
-  }
-
+  // Show the finished card itself — same fields, same words as the lane card,
+  // only larger and centred. One card pops; several stack a count line.
   function celebrate(cards) {
     const box = $('celebrate');
     if (!box) return;
-    const first = cards[0];
-    const whoName = first.title || first.msg || first.session || first.app || '';
-    const whoHost = first.host_display || first.host || '';
-    const extra = cards.length > 1 ? ' 等 ' + cards.length + ' 个任务' : '';
-    const label = '任务完成' + extra;
+    const c = cards[0];
+    const title = c.title || c.msg || c.session || c.app || '';
+    const cwd = c.cwd ? shortPath(c.cwd) : '（无工作目录）';
+    const session = c.session || '';
+    const host = c.host_display || c.host || '';
+    const detail = c.msg ? '<span class="detail"> · ' + esc(c.msg) + '</span>' : '';
 
     box.innerHTML =
       '<span class="veil"></span>' +
-      '<div class="core">' +
-        '<span class="tick">' + GLYPH_TICK_BIG + '</span>' +
-        '<span class="label">' + esc(label) + '</span>' +
-        (whoName ? '<span class="who">' + esc(whoName) +
-          (whoHost ? ' · ' + esc(whoHost) : '') + '</span>' : '') +
+      '<div class="pop" role="status">' +
+        '<div class="pop-top">' + avatarHtml(c.app) +
+          '<span class="pop-title">' + esc(title) + '</span>' +
+        '</div>' +
+        '<div class="pop-rows">' +
+          '<div class="pop-row">' + ICON_DIR + '<span>' + esc(cwd) + '</span></div>' +
+          ((session || host) ? '<div class="pop-row">' + ICON_TERM +
+            (session ? '<span>' + esc(session) + '</span>' : '') +
+            ((session && host) ? '<span class="sep">·</span>' : '') +
+            (host ? '<span class="host">' + esc(host) + '</span>' : '') +
+          '</div>' : '') +
+        '</div>' +
+        '<div class="pop-foot">' +
+          '<span class="pop-done"><span class="glyph">' + GLYPH_TICK_BIG + '</span>' +
+            '<span>Done' + detail + '</span></span>' +
+          '<span class="pop-time">' + esc(relTime(c.updated_at)) + '</span>' +
+        '</div>' +
+        (cards.length > 1
+          ? '<div class="pop-more">还有 ' + (cards.length - 1) + ' 个任务完成</div>'
+          : '') +
       '</div>';
-    fireworks(box);
 
     if (celebrateTimer) clearTimeout(celebrateTimer);
     celebrateTimer = setTimeout(() => {
       box.innerHTML = '';
       celebrateTimer = null;
-    }, 1750);
+    }, 1950);
   }
 
   // Cards that just moved into the Done lane between two snapshots. First

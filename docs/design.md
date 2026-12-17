@@ -61,21 +61,22 @@ The page is dressed as a document window, not a web app:
   `#1c1c1e / #262629 / #303034` dark, `#f4f4f6 / #ffffff / #e9e9ec` light;
 - focus rings use the system accent (`#0a84ff`) as a 3px halo.
 
-## Completion celebration
+## Completion pop
 
-When a card moves into the Done lane, a full-screen overlay plays for 1.75s:
+When a card moves into the Done lane, the finished card itself is shown again —
+enlarged and centred for 1.9s:
 
-- a dimming veil over the board;
-- a canvas firework — one wide bloom off the centre, then four smaller shells
-  across the window. Rays are drawn with additive blending over a partially
-  cleared frame so each one keeps a short ember tail; colour is
-  `--status-ready`, never a new hue;
-- the tick pops in above a `任务完成` label and the card's name · host.
+- a dimming veil over the board (`--bg-primary` at 62%);
+- the card at `min(460px, 100vw - 48px)` with the same fields and wording as the
+  lane card: agent mark, title, cwd, session · host, and a green `Done` footer
+  row carrying the `msg` detail and elapsed time. Its hairline border is tinted
+  with `--status-ready`; still no drop shadow, no accent strip, no new hue;
+- a small scale-in (`0.9 → 1.015 → 1`) then a fade out;
+- several cards finishing together show the first one plus `还有 N 个任务完成`.
 
 It is skipped for cards already in Done on first paint, and
-`prefers-reduced-motion: reduce` drops the canvas entirely, leaving a static
-confirmation. Implementation lives in `celebrate()` / `fireworks()` in
-`src/web/index.html`.
+`prefers-reduced-motion: reduce` drops the scale travel, leaving a plain
+appear/fade. Implementation is `celebrate()` in `src/web/index.html`.
 
 Agent brand marks render **bare** — no tile, no ring, no background — exactly as
 in Orchestrator's `AgentAvatar`. Only brands without a mark fall back to a
