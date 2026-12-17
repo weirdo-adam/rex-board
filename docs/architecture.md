@@ -32,7 +32,7 @@ Per host, two tasks:
    records plus the foreground process (`argv0`, `name`, `cwd`).
 
 The loop re-reads `poll_ms` each iteration, so `set_refresh_ms` (from
-`rex-board refresh`, the web select, or `POST /api/refresh`) takes effect
+`rex-board refresh`, the refresh popup, or `POST /api/refresh`) takes effect
 without a restart. The event stream is restarted after 3s if it ends; the refresh
 timer is the safety net for missed events.
 
@@ -114,12 +114,22 @@ The actions call the binary rather than reimplementing collection:
 
 ## Frontend (`src/web/index.html`)
 
-One file: design tokens (with a `prefers-color-scheme: light` variant), markup,
-and one IIFE. State arrives over SSE; the first paint comes from a plain
-`GET /api/state` so the board is never blank while the stream warms up. Relative
-times are re-rendered every 10s if no event arrived. Host filter and refresh
-selector are pure DOM; the refresh change POSTs to `/api/refresh` and reconnects.
+One file: design tokens, markup, and one IIFE. State arrives over SSE; the first
+paint comes from a plain `GET /api/state` so the board is never blank while the
+stream warms up. Relative times are re-rendered every 10s if no event arrived.
+
+Theme resolves to `data-theme="light" | "dark"` on `<html>`. A tiny inline script
+in `<head>` sets it before first paint from `localStorage["rex-board-theme"]`
+(`auto` | `dark` | `light`, default `auto` following
+`prefers-color-scheme`), so there is no flash of the wrong surface. The light
+token block is `:root[data-theme="light"]`; the avatar `invert()` rule is scoped
+the same way.
+
+Both toolbar dropdowns (refresh interval, theme) are custom `NSPopUpButton`-like
+buttons — a `.popup` button plus a `.menu` that is absolutely positioned at
+`top: calc(100% + 5px); right: 0` so it always opens **downward**, one menu open
+at a time, closing on item pick, outside click or Esc. The refresh change POSTs
+to `/api/refresh` and reconnects.
 
 Cards render agent brand marks as bare inline SVG (no tile, no ring); brands
-without a mark fall back to a two-letter tile. Marks drawn in white get an
-`invert()` in light mode.
+without a mark fall back to a two-letter tile.

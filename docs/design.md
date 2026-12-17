@@ -31,8 +31,9 @@ Do:
 - Let **state names be words**: "Working", "Permission", "Failed", "Done",
   "No status".
 - Keep the **panel and the page in agreement** — same lanes, same wording.
-- Let a card **breathe**: a slow hairline breath over its own surface, tinted by
-  its lane, each card out of phase (see below).
+- Let motion be **entrance-only and short**: a new card rises in once; nothing
+  on the board loops (see below). Motion follows the Rex site: one fade curve
+  plus one spring curve, never an overshoot past 1.0.
 
 Don't:
 
@@ -52,44 +53,60 @@ Don't:
 - Card padding 11px, gap 8px, lane gutter 10px — dense enough to fit eight
   cards on one screen at 1000px height.
 
-## Card breathing
+## Motion
 
-Every lane card carries a slow, low-contrast breath so the board reads as live
-without a single moving widget or counter:
+Timing is taken from superlogical.com/rex, where the whole page uses two
+curves: `cubic-bezier(.32, .72, 0, 1)` for transforms and
+`cubic-bezier(.16, 1, .3, 1)` / `cubic-bezier(.2, 0, 0, 1)` for fades. Nothing
+on that page loops, and no scale ever goes past 1.0. The board follows that:
 
-- painted on `.card::after` (`inset: -1px`, inherited radius) as a 1px border
-  plus a 4% wash of the lane's semantic token — the flat card surface, the hover
-  state and the status border are untouched;
-- `breathe` goes `opacity 0 → 1 → 0` with `ease-in-out`; duration is per lane —
-  Working 3.4s, Needs you 2.4s (the fastest, because it wants attention),
-  Failed 3s, Done 6s, Unknown 7s;
-- each card gets a negative `--breath-delay` hashed from its `block_id`, so
-  neighbours are never in step;
-- `prefers-reduced-motion: reduce` turns the animation off and leaves the card
-  static.
+- **Entrance.** A card that appears for the first time plays `cardRise` once —
+  `opacity 0 → 1` with a 6px rise, 480ms, `cubic-bezier(.16, 1, .3, 1)`,
+  staggered 40ms down its lane (capped at 6 positions). Cards already on the
+  board never re-animate on a repaint, so an SSE update that only changes a
+  timestamp moves nothing. `seenCards` tracks which `block_id`s have been
+  painted.
+- **No loop.** There is no idle animation on a card. Live state is already
+  carried by the spinner, the status word and the flame gauge; a breathing
+  border on every card read as decoration and made a busy board shimmer.
+- **Hover.** `background` / `border-color` only, 150ms, instant enough to feel
+  like a native control.
+- **Flame gauge.** Segment fills carry
+  `transition: width 900ms cubic-bezier(.32, .72, 0, 1)` so the gauge creeps
+  instead of stepping.
+- `prefers-reduced-motion: reduce` drops the entrance and the gauge transition.
 
 ## Chrome (macOS-native)
 
 The page is dressed as a document window, not a web app:
 
 - a unified toolbar (no traffic lights — the page is not a window frame) holding
-  the brand mark, host segment control, refresh popup, and the live indicator;
+  the brand mark, host segment control, refresh popup, theme popup, and the live
+  indicator;
 - a 26px inset status bar at the bottom for the data-source line;
 - system surface tokens with a light-mode variant:
   `#1c1c1e / #262629 / #303034` dark, `#f4f4f6 / #ffffff / #e9e9ec` light;
+  light is selected by `data-theme` on `<html>`, driven by the theme popup
+  (`跟随系统` / `深色` / `浅色`, persisted in `localStorage`);
+- popup menus (refresh, theme) open downward under their button — never
+  upward, never a native `<select>` — 9px radius, menu surface token, one open
+  at a time, accent-filled hover, check mark on the current item;
 - focus rings use the system accent (`#0a84ff`) as a 3px halo.
 
 ## Completion pop
 
 When a card moves into the Done lane, the finished card itself is shown again —
-enlarged and centred for 1.9s:
+enlarged and centred for 2.2s:
 
-- a dimming veil over the board (`--bg-primary` at 62%);
+- a dimming veil over the board (`--bg-primary` at 58%, `cubic-bezier(.45, 0, .25, 1)`);
 - the card at `min(460px, 100vw - 48px)` with the same fields and wording as the
-  lane card: agent mark, title, cwd, session · host, and a green `Done` footer
-  row carrying the `msg` detail and elapsed time. Its hairline border is tinted
-  with `--status-ready`; still no drop shadow, no accent strip, no new hue;
-- a small scale-in (`0.9 → 1.015 → 1`) then a fade out;
+  lane card: agent mark, title, cwd, session · host capsule, and a green `Done`
+  footer row carrying the `msg` detail and elapsed time. Its hairline border is
+  tinted with `--status-ready`; still no drop shadow, no accent strip, no new
+  hue;
+- two curves, no overshoot: the fade runs `popFade` (2.2s, `.2 0 0 1`), the
+  scale runs `popScale` (0.86 → 1, 900ms, `.32 .72 0 1`) — it settles at 1.0
+  and stays there while the veil dims, then both fade out;
 - several cards finishing together show the first one plus `还有 N 个任务完成`.
 
 It is skipped for cards already in Done on first paint, and

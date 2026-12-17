@@ -11,8 +11,8 @@
 //! Nothing is persisted: the state lives in memory and the board always
 //! answers from the newest snapshot.
 
-use std::collections::HashSet;
-use std::sync::{Arc, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -104,6 +104,9 @@ pub struct Collector {
     state: Arc<RwLock<BoardState>>,
     tx: broadcast::Sender<String>,
     rtx: Vec<Arc<RwLock<HostRuntime>>>,
+    /// `host|block_id` → (lane, ms when it entered that lane). Lets a card show
+    /// how long it has been where it is without the agent reporting a start time.
+    since: Arc<Mutex<HashMap<String, (String, u64)>>>,
 }
 
 impl Collector {
@@ -136,6 +139,7 @@ impl Collector {
             state: Arc::new(RwLock::new(initial)),
             tx,
             rtx,
+            since: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -216,6 +220,8 @@ impl Collector {
                         latency
                     );
                     {
+                        let mut cards = cards;
+                        self.stamp_since(&mut cards);
                         let mut w = rt.write().unwrap();
                         w.cards = cards;
                         w.ok = true;
@@ -233,6 +239,25 @@ impl Collector {
             }
             self.republish();
         }
+    }
+
+    /// Give every card the timestamp it entered its current lane and drop
+    /// entries for blocks that are gone, so the map stays small.
+    fn stamp_since(&self, cards: &mut [Card]) {
+        let now = now_ms();
+        let mut map = self.since.lock().unwrap();
+        let mut live = HashSet::new();
+        for c in cards.iter_mut() {
+            let key = format!("{}|{}", c.host, c.block_id);
+            live.insert(key.clone());
+            let since = match map.get(&key) {
+                Some((lane, at)) if *lane == c.lane && *at > 0 => *at,
+                _ => now,
+            };
+            map.insert(key, (c.lane.clone(), since));
+            c.since_ms = since;
+        }
+        map.retain(|k, _| live.contains(k));
     }
 
     fn republish(&self) {

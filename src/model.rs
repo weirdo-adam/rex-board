@@ -100,6 +100,10 @@ pub struct Card {
     pub progress: Option<i64>,
     pub owner: Option<Owner>,
     pub updated_at: Option<String>,
+    /// Wall-clock ms when the card entered its current lane; the board shows
+    /// this as elapsed time. Set by the collector, `0` when unknown.
+    #[serde(default)]
+    pub since_ms: u64,
     /// `program_status` or `process`.
     pub detected: String,
     pub record_count: usize,
@@ -315,6 +319,7 @@ pub fn card_from_block(
         progress: rep.and_then(|r| r.progress),
         owner: rep.and_then(|r| r.owner.clone()),
         updated_at: rep.and_then(|r| r.updated_at.clone()),
+        since_ms: 0,
         detected: detected.to_string(),
         record_count: records.len(),
     })

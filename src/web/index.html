@@ -4,6 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent board</title>
+<script>
+  // Resolve the theme before paint so there is no flash of the wrong surface.
+  (function () {
+    try {
+      var p = localStorage.getItem('rex-board-theme') || 'auto';
+      var light = window.matchMedia('(prefers-color-scheme: light)').matches;
+      document.documentElement.setAttribute('data-theme', p === 'auto' ? (light ? 'light' : 'dark') : p);
+    } catch (e) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  })();
+</script>
 <style>
   /* macOS-native chrome over the Orchestrator dark palette: system surfaces,
      vibrancy-style toolbar, NSSegmentedControl-like filter, flat hairline
@@ -28,6 +40,7 @@
     --hover-bg: rgba(255, 255, 255, 0.045);
     --accent: #0a84ff;
     --focus-ring: rgba(10, 132, 255, 0.55);
+    --menu-bg: #2a2a2d;
 
     --status-working: #5aa9ff;
     --status-needs-you: #ff7a5c;
@@ -35,13 +48,18 @@
     --status-exited: #ff5d52;
     --status-unknown: #8e8e93;
 
+    /* Elapsed-time flame gauge: four stages, heating up as a task runs. */
+    --flame-1: #ffc45c;
+    --flame-2: #ff9a3d;
+    --flame-3: #ff6b33;
+    --flame-4: #ff4435;
+
     --radius-control: 7px;
     --radius-card: 8px;
     --radius-window: 10px;
     --mono: "SF Mono", ui-monospace, Menlo, monospace;
   }
-  @media (prefers-color-scheme: light) {
-    :root {
+  :root[data-theme="light"] {
       --window-bg: #f4f4f6;
       --bg-primary: #f4f4f6;
       --bg-secondary: #ffffff;
@@ -62,6 +80,7 @@
       --status-ready: #1e9e4a;
       --status-exited: #d70015;
       --status-unknown: #8a8a8e;
+    --menu-bg: #ffffff;
     }
   }
   * { box-sizing: border-box; }
@@ -123,23 +142,42 @@
   .seg .n { font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text-passive); }
   .seg button[aria-selected="true"] .n { color: var(--text-muted); }
 
-  /* popup-button refresh select */
+  /* NSPopUpButton-like button; its menu always drops downward */
   .refresh { display: inline-flex; align-items: center; gap: 7px; font-size: 12px;
     color: var(--text-passive); white-space: nowrap; }
-  .select-wrap { position: relative; display: inline-flex; }
-  .refresh select {
-    appearance: none; -webkit-appearance: none;
-    height: 26px; padding: 0 24px 0 9px;
+  .menu-wrap { position: relative; display: inline-flex; }
+  .popup {
+    display: inline-flex; align-items: center; gap: 6px; height: 26px;
+    padding: 0 8px 0 9px;
     background: var(--control-bg); color: var(--text-primary);
     border: 1px solid var(--border); border-radius: var(--radius-control);
-    font-size: 12px; font-weight: 500;
+    font-size: 12px; font-weight: 500; white-space: nowrap;
     box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.06);
   }
-  .refresh select:hover { border-color: var(--border-strong); }
-  .select-wrap .chev {
-    position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
-    width: 9px; height: 9px; color: var(--text-passive); pointer-events: none;
+  .popup:hover { border-color: var(--border-strong); }
+  .popup[aria-expanded="true"] { border-color: var(--accent); }
+  .popup .chev { width: 10px; height: 10px; color: var(--text-passive); flex: none; }
+  .popup.icon { padding: 0 8px; }
+  .popup.icon svg { width: 14px; height: 14px; color: var(--text-muted); }
+
+  .menu {
+    position: absolute; top: calc(100% + 5px); right: 0; z-index: 40;
+    min-width: 132px; padding: 4px;
+    background: var(--menu-bg); border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.26);
+    display: flex; flex-direction: column; gap: 1px;
   }
+  .menu[hidden] { display: none; }
+  .menu .mi {
+    display: flex; align-items: center; gap: 6px; height: 24px;
+    padding: 0 10px 0 6px; border: 0; border-radius: 5px; background: transparent;
+    color: var(--text-primary); font-size: 12.5px; text-align: left; white-space: nowrap;
+  }
+  .menu .mi:hover { background: var(--accent); color: #fff; }
+  .menu .mi .check { width: 12px; height: 12px; flex: none; display: grid; place-items: center; }
+  .menu .mi .check svg { width: 12px; height: 12px; }
+  .menu .mi .n { margin-left: auto; font-size: 11px; color: var(--text-passive); }
 
   .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
     color: var(--text-muted); white-space: nowrap; }
@@ -197,62 +235,40 @@
   .card {
     position: relative;
     background: var(--bg-secondary); border: 1px solid var(--border);
-    border-radius: var(--radius-card); padding: 11px 11px 9px;
-    display: flex; flex-direction: column; gap: 7px; flex: none;
-    transition: background 110ms ease-out, border-color 110ms ease-out;
+    border-radius: var(--radius-card); padding: 11px 12px 8px;
+    display: flex; flex-direction: column; gap: 9px; flex: none;
+    transition: background 150ms ease-out, border-color 150ms ease-out;
     user-select: text; -webkit-user-select: text;
   }
   .card:hover { background: var(--bg-tertiary); border-color: var(--border-strong); }
+
+  /* Motion, Rex-site style: one quiet rise when a card first appears, nothing
+     looping. Live state is already carried by the spinner and the flame gauge,
+     so the surface itself stays still. Entrance only — a card that is already
+     on the board never re-animates when the board repaints. */
+  @keyframes cardRise {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: none; }
+  }
+  .card.enter {
+    animation: cardRise 480ms cubic-bezier(.16, 1, .3, 1) both;
+    animation-delay: var(--enter-delay, 0ms);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card.enter { animation: none; }
+    .flame .fs > i { transition: none; }
+  }
   .card.attention { border-color: color-mix(in srgb, var(--status-needs-you) 42%, transparent); }
   .card.failed { border-color: color-mix(in srgb, var(--status-exited) 36%, transparent); }
 
-  /* Breathing: a slow hairline breath over the card, tinted by its lane, each
-     card out of phase with its neighbours. Painted on a pseudo-element so the
-     flat surface, the hover state and the status border stay untouched. */
-  .card::after {
-    content: ""; position: absolute; inset: -1px; border-radius: inherit;
-    pointer-events: none; opacity: 0;
-    border: 1px solid var(--breath-tone, var(--border-strong));
-    background: color-mix(in srgb, var(--breath-tone, transparent) 4%, transparent);
-    animation: breathe var(--breath-dur, 4s) ease-in-out var(--breath-delay, 0ms) infinite;
-  }
-  @keyframes breathe {
-    0%, 100% { opacity: 0; }
-    50% { opacity: 1; }
-  }
-  .card[data-lane="working"] {
-    --breath-tone: color-mix(in srgb, var(--status-working) 30%, transparent);
-    --breath-dur: 3.4s;
-  }
-  .card[data-lane="needs"] {
-    --breath-tone: color-mix(in srgb, var(--status-needs-you) 38%, transparent);
-    --breath-dur: 2.4s;
-  }
-  .card[data-lane="failed"] {
-    --breath-tone: color-mix(in srgb, var(--status-exited) 32%, transparent);
-    --breath-dur: 3s;
-  }
-  .card[data-lane="done"] {
-    --breath-tone: color-mix(in srgb, var(--status-ready) 22%, transparent);
-    --breath-dur: 6s;
-  }
-  .card[data-lane="unknown"] {
-    --breath-tone: color-mix(in srgb, var(--text-primary) 12%, transparent);
-    --breath-dur: 7s;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .card::after { animation: none; opacity: 0; }
-  }
-
   .card-top { display: flex; align-items: flex-start; gap: 9px; }
+  .card-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
   .avatar { width: 20px; height: 20px; flex: none; margin-top: 0.5px;
     display: grid; place-items: center; }
   /* Brand marks render bare, like Orchestrator's AgentAvatar: no tile, no ring. */
   .avatar svg { width: 100%; height: 100%; display: block; object-fit: contain; }
   /* Marks drawn in white would vanish on a light surface. */
-  @media (prefers-color-scheme: light) {
-    .avatar.mono svg { filter: invert(1) brightness(0.85); }
-  }
+  :root[data-theme="light"] .avatar.mono svg { filter: invert(1) brightness(0.85); }
   .avatar.fallback { border-radius: 5px; background: var(--control-bg); color: var(--text-muted);
     font-size: 10px; font-weight: 700; letter-spacing: -0.2px;
     box-shadow: inset 0 0 0 1px var(--border); }
@@ -260,24 +276,53 @@
     letter-spacing: -0.01em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
     -webkit-box-orient: vertical; word-break: break-word; }
 
-  .ident { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted);
-    font-family: var(--mono); min-width: 0; letter-spacing: 0; }
-  .ident svg { width: 11px; height: 11px; flex: none; color: var(--text-passive); }
-  .ident span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Card meta: two quiet mono-free rows — where (cwd) and who (session · host) —
+     hung off the title's text column so the left edge reads as one axis. */
+  .meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .meta-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .meta-row .ico { width: 12px; height: 12px; flex: none; display: grid; place-items: center;
+    color: var(--text-passive); }
+  .meta-row .ico svg { width: 12px; height: 12px; display: block; }
+  .meta-row .val { font-size: 11.5px; line-height: 1.35; color: var(--text-muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .meta-row .val.path { font-family: var(--mono); letter-spacing: -0.01em; }
+  .meta-row .sep { color: var(--text-passive); opacity: .55; margin: 0 4px; }
+  /* Host as a capsule/tab: same object as the toolbar segment, one tap filters. */
+  .host-pill {
+    display: inline-flex; align-items: center; gap: 4px; flex: none;
+    height: 17px; padding: 0 8px; margin-left: 1px;
+    border: 0; border-radius: 999px; background: var(--control-bg);
+    color: var(--text-muted); font-size: 10.5px; font-weight: 500;
+    letter-spacing: 0; white-space: nowrap;
+    box-shadow: inset 0 0 0 1px var(--border);
+    transition: background 110ms ease-out, color 110ms ease-out;
+  }
+  .host-pill:hover { background: var(--hover-bg); color: var(--text-primary); }
+  .host-pill[aria-pressed="true"] { background: var(--thumb-bg); color: var(--text-primary);
+    box-shadow: inset 0 0 0 1px var(--border-strong); }
 
-  .evidence { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted);
-    min-width: 0; }
-  .evidence svg { width: 11px; height: 11px; flex: none; color: var(--text-passive); }
-  .evidence .sep { color: var(--text-passive); opacity: .6; }
-  .evidence .session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .evidence .host { font-family: var(--mono); font-size: 10.5px; flex: none; }
+  /* Flame gauge: a full-width bar of four stages, each its own heat, filling
+     as the lane entry ages (1m / 5m / 15m / 60m). One continuous 4px bar: the
+     stages touch so it reads as a single gauge, not a row of pills. */
+  .flame { display: flex; gap: 0; height: 4px; width: 100%;
+    border-radius: 2px; overflow: hidden; }
+  .flame .fs { flex: 1; overflow: hidden;
+    background: color-mix(in srgb, var(--seg, var(--text-passive)) 14%, transparent); }
+  .flame .fs > i { display: block; height: 100%; width: 0;
+    background: var(--seg, var(--text-passive));
+    transition: width 900ms cubic-bezier(.32, .72, 0, 1); }
+  .flame .fs.s1 { --seg: var(--flame-1); }
+  .flame .fs.s2 { --seg: var(--flame-2); }
+  .flame .fs.s3 { --seg: var(--flame-3); }
+  .flame .fs.s4 { --seg: var(--flame-4); }
 
-  .card-foot { display: flex; align-items: center; gap: 8px; padding-top: 8px;
+  .card-foot { display: flex; align-items: center; gap: 8px; padding-top: 7px;
     border-top: 1px solid var(--separator); font-size: 11px; }
-  .status { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-weight: 500; }
+  .status { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto;
+    min-width: 0; font-weight: 500; }
   .status .glyph { width: 11px; height: 11px; flex: none; display: grid; place-items: center; }
   .status .glyph svg { width: 11px; height: 11px; }
-  .status .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .status.working { color: var(--status-working); }
   .status.needs { color: var(--status-needs-you); }
   .status.done { color: var(--status-ready); }
@@ -285,7 +330,10 @@
   .status.unknown { color: var(--text-muted); }
   .status .detail { color: var(--text-muted); font-weight: 400; font-size: 11px; }
   .foot-right { margin-left: auto; flex: none; color: var(--text-passive);
-    font-variant-numeric: tabular-nums; font-size: 10.5px; }
+    font-variant-numeric: tabular-nums; font-size: 10.5px; display: inline-flex;
+    align-items: center; gap: 5px; }
+  .foot-right .dur { color: var(--text-muted); font-size: 10.5px; }
+  .foot-right .flame-glyph { width: 10px; height: 10px; flex: none; }
 
   .spinner { width: 11px; height: 11px; border-radius: 50%;
     border: 1.5px solid color-mix(in srgb, var(--status-working) 32%, transparent);
@@ -294,7 +342,7 @@
   @keyframes spin { to { transform: rotate(360deg); } }
 
   .progress { height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-    overflow: hidden; margin-top: 1px; }
+    overflow: hidden; margin: 0 0 -2px 21px; }
   .progress i { display: block; height: 100%; border-radius: 2px; background: var(--status-working); }
 
   /* ── host error strip ── */
@@ -320,10 +368,10 @@
   }
   .celebrate .veil {
     position: absolute; inset: 0; background: var(--bg-primary); opacity: 0;
-    animation: veil 1900ms ease-out forwards;
+    animation: veil 2200ms cubic-bezier(.45, 0, .25, 1) forwards;
   }
   @keyframes veil {
-    0% { opacity: 0; } 10% { opacity: .62; } 82% { opacity: .62; } 100% { opacity: 0; }
+    0% { opacity: 0; } 16% { opacity: .58; } 78% { opacity: .58; } 100% { opacity: 0; }
   }
 
   .celebrate .pop {
@@ -332,14 +380,16 @@
     border: 1px solid color-mix(in srgb, var(--status-ready) 42%, var(--border));
     border-radius: 12px; padding: 16px 16px 13px;
     display: flex; flex-direction: column; gap: 10px;
-    animation: pop 1900ms cubic-bezier(.16,.9,.32,1) forwards;
+    animation: popFade 2200ms cubic-bezier(.2, 0, 0, 1) forwards,
+               popScale 900ms cubic-bezier(.32, .72, 0, 1) both;
   }
-  @keyframes pop {
-    0% { opacity: 0; transform: scale(.9) translateY(8px); }
-    9% { opacity: 1; transform: scale(1.015) translateY(0); }
-    15% { transform: scale(1); }
-    84% { opacity: 1; transform: scale(1); }
-    100% { opacity: 0; transform: scale(.985) translateY(-4px); }
+  /* Fade on one curve, scale on the site's spring curve — never past 1.0. */
+  @keyframes popFade {
+    0% { opacity: 0; } 12% { opacity: 1; } 82% { opacity: 1; } 100% { opacity: 0; }
+  }
+  @keyframes popScale {
+    from { transform: scale(.86) translateY(6px); }
+    to   { transform: none; }
   }
 
   .celebrate .pop-top { display: flex; align-items: center; gap: 10px; }
@@ -348,7 +398,7 @@
     font-size: 16px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.3;
     min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .celebrate .pop-rows { display: flex; flex-direction: column; gap: 5px; }
+  .celebrate .pop-rows { display: flex; flex-direction: column; gap: 4px; }
   .celebrate .pop-row {
     display: flex; align-items: center; gap: 6px; font-size: 12px;
     color: var(--text-muted); min-width: 0;
@@ -382,10 +432,10 @@
 
   /* Reduced motion: no scale travel — the card just appears and fades. */
   @media (prefers-reduced-motion: reduce) {
-    .celebrate .veil { animation: veil 1900ms step-end forwards; }
-    .celebrate .pop { animation: popStill 1900ms ease-out forwards; }
+    .celebrate .veil { animation: veil 2200ms step-end forwards; }
+    .celebrate .pop { animation: popStill 2200ms ease-out forwards; }
     @keyframes popStill {
-      0% { opacity: 0; } 8% { opacity: 1; } 86% { opacity: 1; } 100% { opacity: 0; }
+      0% { opacity: 0; } 10% { opacity: 1; } 84% { opacity: 1; } 100% { opacity: 0; }
     }
   }
 
@@ -442,20 +492,22 @@
     </div>
     <div class="spacer"></div>
     <div class="seg" id="hostFilter" role="tablist" aria-label="Host filter"></div>
-    <label class="refresh" title="扫描间隔，立即生效">
+    <div class="refresh">
       <span>刷新</span>
-      <span class="select-wrap">
-        <select id="refreshSel" aria-label="Refresh interval">
-          <option value="2000">2s</option>
-          <option value="5000">5s</option>
-          <option value="15000">15s</option>
-          <option value="30000">30s</option>
-          <option value="60000">1m</option>
-          <option value="300000">5m</option>
-        </select>
-        <svg class="chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.1 5 6.5l2.4-2.4M2.6 6 5 3.6 7.4 6"/></svg>
-      </span>
-    </label>
+      <div class="menu-wrap">
+        <button class="popup" id="refreshBtn" aria-haspopup="listbox" aria-expanded="false" title="扫描间隔，立即生效">
+          <span id="refreshText">15s</span>
+          <svg class="chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.1 5 6.5l2.4-2.4M2.6 6 5 3.6 7.4 6"/></svg>
+        </button>
+        <div class="menu" id="refreshMenu" role="listbox" aria-label="Refresh interval" hidden></div>
+      </div>
+    </div>
+    <div class="menu-wrap">
+      <button class="popup icon" id="themeBtn" aria-haspopup="listbox" aria-expanded="false" title="主题">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"></circle><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2Z" fill="currentColor" stroke="none"></path></svg>
+      </button>
+      <div class="menu" id="themeMenu" role="listbox" aria-label="Theme" hidden></div>
+    </div>
     <div class="live" id="live"><span class="live-dot"></span><span id="liveText">connecting…</span></div>
   </header>
 
@@ -494,10 +546,17 @@
   let state = { generated_at: 0, refresh_ms: 15000, hosts: [], cards: [] };
   let hostFilter = 'all';
   let lastRender = 0;
-  let refreshSel = null;
+  let refreshMenu = null;
+  let refreshBtn = null;
+  let refreshOptions = [2000, 5000, 15000, 30000, 60000, 300000];
   let refreshDirty = false;
+  let themeBtn = null;
+  let themeMenu = null;
+  let themePref = 'auto';
   let prevLanes = new Map();
   let celebrateTimer = null;
+  // block ids already painted at least once, so the entrance rise plays once.
+  const seenCards = new Set();
 
   // ── helpers ──────────────────────────────────────────────────────────
 
@@ -588,7 +647,12 @@
   function statusLine(card) {
     const lane = card.lane;
     if (lane === 'working') {
-      const detail = card.msg ? ' · ' + card.msg : '';
+      // The percent lives in the same detail run as the message, never carved
+      // out of the markup afterwards.
+      const bits = [];
+      if (card.progress != null) bits.push(card.progress + '%');
+      if (card.msg) bits.push(card.msg);
+      const detail = bits.length ? ' · ' + bits.join(' · ') : '';
       return '<span class="status working"><span class="glyph"><span class="spinner"></span></span>' +
         '<span class="txt">Working' + (detail ? '<span class="detail">' + esc(detail) + '</span>' : '') + '</span></span>';
     }
@@ -612,52 +676,127 @@
       '<span class="txt">No status <span class="detail">· 无 OSC 7501 报告</span></span></span>';
   }
 
+  // Where / who rows, shared by the lane card and the completion pop so both
+  // render the same fields in the same order. The host is a capsule, the same
+  // object as the toolbar segment control: one click filters the board to it.
+  function metaHtml(card) {
+    const cwd = card.cwd ? shortPath(card.cwd) : '（无工作目录）';
+    const session = card.session || '';
+    const host = card.host || '';
+    const hostDisplay = card.host_display || host;
+    const who = session
+      ? '<span class="val">' + esc(session) + '</span>' +
+        (host ? '<button class="host-pill" type="button" data-host-pill="' + esc(host) + '"' +
+          ' aria-pressed="' + (hostFilter === host) + '"' +
+          ' title="只看 ' + esc(hostDisplay) + '">' + esc(hostDisplay) + '</button>' : '')
+      : (host
+        ? '<button class="host-pill" type="button" data-host-pill="' + esc(host) + '"' +
+          ' aria-pressed="' + (hostFilter === host) + '"' +
+          ' title="只看 ' + esc(hostDisplay) + '">' + esc(hostDisplay) + '</button>' : '');
+    return '<div class="meta">' +
+      '<div class="meta-row"><span class="ico">' + ICON_DIR + '</span>' +
+        '<span class="val path" title="' + esc(card.cwd || '') + '">' + esc(cwd) + '</span></div>' +
+      (who ? '<div class="meta-row"><span class="ico">' + ICON_TERM + '</span>' + who + '</div>' : '') +
+    '</div>';
+  }
+
+  // Elapsed time in the current lane → the flame gauge: four stages that heat
+  // up at 1m / 5m / 15m / 60m, each stage a hotter colour, so a task that has
+  // been running for ages reads as a hot bar without any number shouting.
+  const FLAME_STAGES = [60e3, 300e3, 900e3, 3600e3];
+
+  function elapsedMs(sinceMs, iso) {
+    let start = sinceMs || 0;
+    if (!start && iso) start = Date.parse(iso) || 0;
+    if (!start) return 0;
+    return Math.max(0, Date.now() - start);
+  }
+
+  function flameHtml(ms) {
+    let left = ms;
+    let html = '<span class="flame" aria-hidden="true">';
+    for (let i = 0; i < 4; i++) {
+      const span = FLAME_STAGES[i] - (i === 0 ? 0 : FLAME_STAGES[i - 1]);
+      const fill = Math.max(0, Math.min(1, left / span));
+      left = Math.max(0, left - span);
+      html += '<span class="fs s' + (i + 1) + '"><i style="width:' + (fill * 100).toFixed(1) + '%"></i></span>';
+    }
+    return html + '</span>';
+  }
+
+  function durText(ms) {
+    const secs = Math.floor(ms / 1000);
+    if (secs < 60) return secs + 's';
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    if (mins < 60) return rem && mins < 10 ? mins + 'm ' + rem + 's' : mins + 'm';
+    const hrs = Math.floor(mins / 60);
+    return hrs + 'h ' + (mins % 60) + 'm';
+  }
+
+  const GLYPH_FLAME = '<svg viewBox="0 0 12 12" fill="currentColor">' +
+    '<path d="M6.6 1.2c.2 1.9 1.6 2.6 2.1 3.9.9 2.2-.4 4.4-2.7 4.4-2.2 0-3.6-1.6-3.4-3.6.1-1.2.8-1.9 1.4-2.4.1.8.5 1.3 1 1.5C4.9 3.5 5.6 2.4 6.6 1.2Z"/>' +
+    '<path d="M6.2 8.2c1 0 1.7.7 1.7 1.7 0 1.1-.8 1.9-1.9 1.9s-1.9-.8-1.9-1.9c0-.9.7-1.7 1.6-1.7Z" opacity=".55"/></svg>';
+
+  // How hot the task has gotten, as a stage index 0..3.
+  function flameStage(ms) {
+    let i = 0;
+    for (let k = 0; k < 4; k++) if (ms >= FLAME_STAGES[k]) i = k;
+    return i;
+  }
+
+  // Footer right: live lanes show a flame glyph tinted by the current stage
+  // plus the running duration; settled lanes show how long they have sat there.
+  function footRightHtml(card) {
+    const live = card.lane === 'working' || card.lane === 'needs';
+    const iso = card.updated_at;
+    if (live) {
+      const ms = elapsedMs(card.since_ms, iso);
+      const idx = flameStage(ms) + 1;
+      return '<span class="flame-glyph" style="color:var(--flame-' + idx + ')">' + GLYPH_FLAME + '</span>' +
+        '<span class="dur" data-live="1" data-since="' + (card.since_ms || 0) +
+        '" data-iso="' + esc(iso || '') + '">' + esc(durText(ms)) + '</span>';
+    }
+    return '<span class="dur" data-since="' + (card.since_ms || 0) +
+      '" data-iso="' + esc(iso || '') + '">' + esc(relTime(iso)) + '</span>';
+  }
+
+  // The gauge row: for a live lane it is the stage bar; a task that reports a
+  // numeric progress keeps its plain bar instead (a number beats a proxy).
+  function gaugeHtml(card) {
+    const live = card.lane === 'working' || card.lane === 'needs';
+    if (card.progress != null && (live || card.lane === 'working')) {
+      return '<div class="progress"><i style="width:' +
+        Math.max(0, Math.min(100, card.progress)) + '%"></i></div>';
+    }
+    if (!live) return '';
+    const ms = elapsedMs(card.since_ms, card.updated_at);
+    return flameHtml(ms).replace('class="flame"',
+      'class="flame" data-since="' + (card.since_ms || 0) + '" data-iso="' + esc(card.updated_at || '') + '"');
+  }
+
   function cardHtml(card) {
     const cls = ['card'];
     if (card.lane === 'needs') cls.push('attention');
     if (card.lane === 'failed') cls.push('failed');
 
     const title = card.title || card.msg || card.session || card.app;
-    const avatar = avatarHtml(card.app);
-    const cwd = card.cwd ? shortPath(card.cwd) : '（无工作目录）';
 
-    let progress = '';
-    if (card.progress != null && (card.lane === 'working' || card.lane === 'needs')) {
-      progress = '<div class="progress"><i style="width:' + Math.max(0, Math.min(100, card.progress)) + '%"></i></div>';
-    }
-
-    const detailExtra = (card.lane === 'working' && card.progress != null)
-      ? '<span class="detail"> · ' + card.progress + '%</span>' : '';
-    let status = statusLine(card);
-    if (detailExtra) status = status.replace('</span></span>', detailExtra + '</span></span>');
-
-    const session = card.session || '';
-    const host = card.host_display || card.host || '';
+    const status = statusLine(card);
 
     return '<article class="' + cls.join(' ') + '" data-block="' + esc(card.block_id) +
-      '" data-lane="' + esc(card.lane || 'unknown') +
-      '" style="--breath-delay:' + breathDelay(card.block_id || '') + 'ms">' +
-      '<div class="card-top">' + avatar +
-        '<h2 class="title">' + esc(title) + '</h2>' +
+      '" data-lane="' + esc(card.lane || 'unknown') + '">' +
+      '<div class="card-top">' + avatarHtml(card.app) +
+        '<div class="card-head">' +
+          '<h2 class="title">' + esc(title) + '</h2>' +
+          metaHtml(card) +
+        '</div>' +
       '</div>' +
-      '<div class="ident">' + ICON_DIR + '<span>' + esc(cwd) + '</span></div>' +
-      '<div class="evidence">' + ICON_TERM +
-        '<span class="session">' + esc(session) + '</span>' +
-        '<span class="sep">·</span>' +
-        '<span class="host">' + esc(host) + '</span>' +
-      '</div>' +
-      progress +
+      gaugeHtml(card) +
       '<div class="card-foot">' + status +
-        '<span class="foot-right">' + esc(relTime(card.updated_at)) + '</span>' +
+        '<span class="foot-right">' + footRightHtml(card) + '</span>' +
       '</div>' +
     '</article>';
-  }
-
-  // Deterministic per-card phase so the breaths never march in lockstep.
-  function breathDelay(id) {
-    let h = 0;
-    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 1000;
-    return -Math.round((h / 1000) * 4000);
   }
 
   // ── render ───────────────────────────────────────────────────────────
@@ -701,6 +840,19 @@
       (byLane[c.lane] || byLane.unknown).push(c);
     }
 
+    // Fresh cards rise in; cards already on the board are left alone.
+    const fresh = new Set();
+    for (const c of cards) {
+      const id = c.block_id || '';
+      if (id && !seenCards.has(id)) {
+        fresh.add(id);
+        seenCards.add(id);
+      }
+    }
+    for (const id of [...seenCards]) {
+      if (!cards.some((c) => c.block_id === id)) seenCards.delete(id);
+    }
+
     let html = '';
     for (const lane of LANES) {
       const list = byLane[lane.id];
@@ -709,10 +861,27 @@
         '<span class="lane-name">' + esc(lane.name) + '</span>' +
         '<span class="lane-count">' + list.length + '</span></div>' +
         '<div class="lane-body">' +
-        (list.length ? list.map(cardHtml).join('') : '<div class="lane-empty">空</div>') +
+        (list.length ? list.map((c, i) => {
+          const one = cardHtml(c);
+          if (!fresh.has(c.block_id || '')) return one;
+          // 40ms stagger, capped so a busy lane never crawls in.
+          const delay = Math.min(i, 6) * 40;
+          return one.replace('<article class="card', '<article style="--enter-delay:' + delay +
+            'ms" class="card enter');
+        }).join('') : '<div class="lane-empty">空</div>') +
         '</div></section>';
     }
     $('board').innerHTML = html;
+
+    // Host capsules filter the board, the same way the toolbar segment does.
+    for (const pill of $('board').querySelectorAll('[data-host-pill]')) {
+      pill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const h = pill.getAttribute('data-host-pill');
+        hostFilter = hostFilter === h ? 'all' : h;
+        render();
+      });
+    }
 
     // Host errors: a host we cannot reach must be visible, not silently empty.
     const errs = (state.hosts || []).filter((h) => !h.ok);
@@ -758,18 +927,75 @@
     return (ms / 1000).toFixed(1) + 's';
   }
 
-  // Keep the select in step with the server, adding an option when the server
-  // runs at a value the preset list does not hold.
+  const GLYPH_CHECK_SM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M5 12.5 10.2 17.7 19 8.9"/></svg>';
+
+  // Keep the popup in step with the server, adding an item when the server runs
+  // at a value the preset list does not hold.
   function syncRefresh(ms) {
-    if (!refreshSel || !ms || refreshDirty) return;
-    const v = String(ms);
-    if (![...refreshSel.options].some((o) => o.value === v)) {
-      const o = document.createElement('option');
-      o.value = v;
-      o.textContent = refreshLabel(ms);
-      refreshSel.appendChild(o);
+    if (!refreshMenu || !ms || refreshDirty) return;
+    if (!refreshOptions.includes(ms)) refreshOptions.push(ms);
+    refreshOptions.sort((a, b) => a - b);
+    $('refreshText').textContent = refreshLabel(ms);
+    refreshMenu.innerHTML = refreshOptions.map((v) =>
+      '<button class="mi" role="option" data-ms="' + v + '" aria-selected="' + (v === ms) + '">' +
+        '<span class="check">' + (v === ms ? GLYPH_CHECK_SM : '') + '</span>' +
+        '<span>' + refreshLabel(v) + '</span>' +
+      '</button>').join('');
+    for (const b of refreshMenu.querySelectorAll('.mi')) {
+      b.addEventListener('click', () => {
+        closeMenus();
+        setRefresh(Number(b.getAttribute('data-ms')));
+      });
     }
-    refreshSel.value = v;
+  }
+
+  // ── menus (NSPopUpButton-like: one open at a time, drop down, Esc closes) ──
+
+  function closeMenus() {
+    for (const m of [refreshMenu, themeMenu]) {
+      if (m) m.hidden = true;
+    }
+    for (const b of [refreshBtn, themeBtn]) {
+      if (b) b.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function openMenu(btn, menu) {
+    const wasOpen = !menu.hidden;
+    closeMenus();
+    if (wasOpen) return;
+    menu.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+  }
+
+  const THEME_MODES = [
+    { id: 'auto', label: '跟随系统' },
+    { id: 'dark', label: '深色' },
+    { id: 'light', label: '浅色' },
+  ];
+
+  function applyTheme() {
+    const light = window.matchMedia('(prefers-color-scheme: light)').matches;
+    const resolved = themePref === 'auto' ? (light ? 'light' : 'dark') : themePref;
+    document.documentElement.setAttribute('data-theme', resolved);
+    if (!themeMenu) return;
+    themeMenu.innerHTML = THEME_MODES.map((m) =>
+      '<button class="mi" role="option" data-theme="' + m.id + '" aria-selected="' + (m.id === themePref) + '">' +
+        '<span class="check">' + (m.id === themePref ? GLYPH_CHECK_SM : '') + '</span>' +
+        '<span>' + m.label + '</span>' +
+      '</button>').join('');
+    for (const b of themeMenu.querySelectorAll('.mi')) {
+      b.addEventListener('click', () => {
+        themePref = b.getAttribute('data-theme');
+        try { localStorage.setItem('rex-board-theme', themePref); } catch (e) { /* private mode */ }
+        applyTheme();
+        closeMenus();
+      });
+    }
+    themeBtn.setAttribute('title', '主题 · ' +
+      (THEME_MODES.find((m) => m.id === themePref) || THEME_MODES[0]).label);
   }
 
   async function setRefresh(ms) {
@@ -799,9 +1025,6 @@
     if (!box) return;
     const c = cards[0];
     const title = c.title || c.msg || c.session || c.app || '';
-    const cwd = c.cwd ? shortPath(c.cwd) : '（无工作目录）';
-    const session = c.session || '';
-    const host = c.host_display || c.host || '';
     const detail = c.msg ? '<span class="detail"> · ' + esc(c.msg) + '</span>' : '';
 
     box.innerHTML =
@@ -810,14 +1033,7 @@
         '<div class="pop-top">' + avatarHtml(c.app) +
           '<span class="pop-title">' + esc(title) + '</span>' +
         '</div>' +
-        '<div class="pop-rows">' +
-          '<div class="pop-row">' + ICON_DIR + '<span>' + esc(cwd) + '</span></div>' +
-          ((session || host) ? '<div class="pop-row">' + ICON_TERM +
-            (session ? '<span>' + esc(session) + '</span>' : '') +
-            ((session && host) ? '<span class="sep">·</span>' : '') +
-            (host ? '<span class="host">' + esc(host) + '</span>' : '') +
-          '</div>' : '') +
-        '</div>' +
+        '<div class="pop-rows">' + metaHtml(c) + '</div>' +
         '<div class="pop-foot">' +
           '<span class="pop-done"><span class="glyph">' + GLYPH_TICK_BIG + '</span>' +
             '<span>Done' + detail + '</span></span>' +
@@ -832,7 +1048,7 @@
     celebrateTimer = setTimeout(() => {
       box.innerHTML = '';
       celebrateTimer = null;
-    }, 1950);
+    }, 2250);
   }
 
   // Cards that just moved into the Done lane between two snapshots. First
@@ -884,15 +1100,52 @@
     };
   }
 
-  // Refresh relative times even when no event arrives.
-  setInterval(() => {
-    if (Date.now() - lastRender > 20000 && state.generated_at) render();
-  }, 10000);
-
-  refreshSel = $('refreshSel');
-  if (refreshSel) {
-    refreshSel.addEventListener('change', () => setRefresh(Number(refreshSel.value)));
+  // Advance the running durations and the flame gauges once a second; a full
+  // re-render for relative times only when a snapshot is stale.
+  function tick() {
+    const now = Date.now();
+    for (const bar of document.querySelectorAll('.flame[data-since]')) {
+      const ms = elapsedMs(Number(bar.getAttribute('data-since')) || 0,
+        bar.getAttribute('data-iso') || '');
+      let left = ms;
+      const segs = bar.children;
+      for (let i = 0; i < segs.length; i++) {
+        const span = FLAME_STAGES[i] - (i === 0 ? 0 : FLAME_STAGES[i - 1]);
+        const fill = Math.max(0, Math.min(1, left / span));
+        left = Math.max(0, left - span);
+        const inner = segs[i].firstElementChild;
+        if (inner) inner.style.width = (fill * 100).toFixed(1) + '%';
+      }
+    }
+    for (const dur of document.querySelectorAll('.dur[data-live="1"]')) {
+      const ms = elapsedMs(Number(dur.getAttribute('data-since')) || 0,
+        dur.getAttribute('data-iso') || '');
+      dur.textContent = durText(ms);
+      const card = dur.closest('.card');
+      const glyph = card && card.querySelector('.flame-glyph');
+      if (glyph) glyph.style.color = 'var(--flame-' + (flameStage(ms) + 1) + ')';
+    }
+    if (now - lastRender > 20000 && state.generated_at) render();
   }
+  setInterval(tick, 1000);
+
+  refreshMenu = $('refreshMenu');
+  refreshBtn = $('refreshBtn');
+  refreshBtn.addEventListener('click', (e) => { e.stopPropagation(); openMenu(refreshBtn, refreshMenu); });
+  themeMenu = $('themeMenu');
+  themeBtn = $('themeBtn');
+  themeBtn.addEventListener('click', (e) => { e.stopPropagation(); openMenu(themeBtn, themeMenu); });
+  document.addEventListener('click', closeMenus);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMenus();
+  });
+
+  try { themePref = localStorage.getItem('rex-board-theme') || 'auto'; } catch (e) { /* private mode */ }
+  themePref = THEME_MODES.some((m) => m.id === themePref) ? themePref : 'auto';
+  applyTheme();
+  window.matchMedia('(prefers-color-scheme: light)')
+    .addEventListener('change', () => { if (themePref === 'auto') applyTheme(); });
+  syncRefresh(state.refresh_ms);
   // Paint the first frame from a plain GET so the board is never blank while
   // the event stream is still warming up; SSE then takes over.
   fetch('/api/state')
