@@ -1,0 +1,93 @@
+# Troubleshooting
+
+## The board is empty
+
+1. `rex-board status` — is a server actually running? If not, `rex-board ensure`
+   and check the printed URL.
+2. `curl -s http://127.0.0.1:4737/api/state | python3 -m json.tool | head -30`
+   - `hosts[].ok: false` → that host's collector failed; the `error` string has
+     the reason (usually `rex` not reachable over SSH, or an expired connection).
+   - `hosts[].ok: true` but `cards: []` → nothing matched. Agents are detected by
+     OSC 7501 `program_status` first, then by `argv0`. An agent that reports
+     neither is not a card.
+3. Add the process name to the matcher if it is an agent we do not know:
+   `REX_BOARD_AGENTS=my-agent rex-board ensure`, or `--extra-agents my-agent`.
+
+Note: an agent found only by process shows in **Unknown**, because no status
+was reported. That is expected — the board does not invent one.
+
+## A host shows an error strip
+
+Remote hosts run `rex -S <host> do - --json` and `rex -S <host> events --all
+--json`. Common causes:
+
+- the SSH connection Rex uses for that host is down — run `rex hosts --json` and
+  try `rex -S <host> do -e 'return 1'` by hand;
+- the remote `rex` is older and lacks `program_status` (the `pcall` in the
+  snapshot script falls back to the process check, so this degrades rather than
+  fails);
+- a slow machine and a 40s snapshot timeout. Raise `--refresh` so scans overlap
+  less, or pin the host list: a non-empty `--hosts` value replaces auto-discovery
+  from `rex hosts` (the home server is always included), so `--hosts local`
+  gives a local-only board.
+
+## The page says "reconnecting…"
+
+The SSE stream dropped. The page closes and retries every 2s with a fresh
+snapshot, so a server restart heals itself. If it stays offline, the server is
+gone — `rex-board status` / `ps -ef | grep "rex-board serve"`.
+
+## `rex do board` says "no action named board"
+
+The Rex actions are not loaded:
+
+```sh
+rex-board install        # rewrites rex_board.lua and reloads the config
+rex actions | grep board
+```
+
+If `install` reports that the config did not reload, the message from `rex
+config reload` is on stderr — usually a Lua syntax error in `init.lua`. The
+module file itself is written; fix `init.lua` and run `rex config reload`.
+
+## The panel looks garbled or wraps
+
+The panel measures CJK as two cells and asks the terminal for its size via
+`TIOCGWINSZ`. If the terminal reports the wrong size (common inside a
+multiplexer), set it explicitly for a one-off frame:
+
+```sh
+COLUMNS=80 LINES=28 rex-board panel --once
+```
+
+Otherwise resize the window — `SIGWINCH` re-measures live.
+
+If a Ctrl-C left the terminal in a strange state, `reset` restores it. The panel
+uses a `ScreenGuard` that restores on normal exit and on panics, so this should
+not happen.
+
+## Screenshots hang
+
+Headless Chrome with `--virtual-time-budget` waits for network idle; an SSE
+connection never goes idle. Use `--timeout=N` instead (see `AGENTS.md`).
+
+## Refresh changes do nothing
+
+- `rex-board refresh` reports `no board server on port N` — nothing is running,
+  or it is on another port (`--port`).
+- The value is clamped to 500ms–1h; `rex-board refresh 1ms` reports `500ms`.
+- The interval only paces the **safety-net rescan**. Status changes still arrive
+  immediately over `rex events`, so a slow interval does not make the board feel
+  slow — only a missed event takes that long to heal.
+
+## The server is still running after uninstall
+
+`rex-board uninstall` only removes the Rex actions and module; it leaves a
+running server alone on purpose (you may still have the board open in a tab).
+Stop it with `pkill -f "rex-board serve"`.
+
+## Port 4737 is taken
+
+`--port N` (or `REX_BOARD_PORT`) on `serve`, `ensure`, `panel`, `refresh`, and
+`install`. `install` bakes the chosen port into the action module, so re-run
+`install --port N` after changing it.

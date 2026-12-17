@@ -1,0 +1,125 @@
+# Architecture
+
+```
+                    ┌─────────────────── one process ───────────────────┐
+ rex CLI (local) ──►│                                                   │
+ rex -S host CLI ──►│  collector  ──►  RwLock<BoardState>  ──►  /api/state
+                    │      │                    │               /api/health
+                    │      │                    └──► broadcast ─► /api/events (SSE)
+                    │      └─ per host: scanner + event watcher      │
+                    └────────────────────────────────────────────────┼──┘
+                                                                     │
+                                     ┌───────────────────────────────┴──────────┐
+                                     │                                          │
+                            browser board (web/index.html)             rex-board panel
+```
+
+The board has exactly one source of truth — the `BoardState` in memory — and two
+renderers. The browser reaches it through HTTP; the terminal panel just GETs the
+same `/api/state` on a short beat. That is why the two never disagree, and why
+the panel automatically inherits multi-host aggregation.
+
+## Collection (`src/collector.rs`)
+
+Per host, two tasks:
+
+1. **Event watcher** — `rex events --all --json`. Every relevant event
+   (`program_status_changed`, `process_changed`, `block_closed`, …) sends a
+   trigger. The scanner coalesces bursts over 120ms.
+2. **Scanner loop** — sleeps until the next refresh tick or a trigger, then
+   runs one `rex do` Lua snapshot (`SNAPSHOT_LUA`) that walks every session,
+   attaches, and reports for each terminal block: the block's program status
+   records plus the foreground process (`argv0`, `name`, `cwd`).
+
+The loop re-reads `poll_ms` each iteration, so `set_refresh_ms` (from
+`rex-board refresh`, the web select, or `POST /api/refresh`) takes effect
+without a restart. The event stream is restarted after 3s if it ends; the refresh
+timer is the safety net for missed events.
+
+After each scan the host's runtime cell is updated and `republish()` rebuilds the
+whole `BoardState`, sorts cards, stores it, and broadcasts the JSON to every SSE
+subscriber. If a client keeps up, it gets the same JSON on the wire; if it lags,
+it gets the newest snapshot instead (`broadcast` lag handling in `api_events`).
+
+A host that fails keeps its error string and is reported with `ok: false`, so
+the board shows an error strip rather than silently dropping that machine.
+
+## Model (`src/model.rs`)
+
+`RawBlock` → `card_from_block` → `Card`:
+
+- **Detection, two levels.** A `program_status` app name that matches an agent
+  wins (`detected: "program_status"`). Otherwise the foreground `argv0` is
+  matched (`detected: "process"`). Blocks matching neither are skipped.
+- **Representative record.** If a block reports several records, `clear` is
+  filtered out and the winner is ranked blocked > error > working > done > idle,
+  ties broken by the newest `updated_at`.
+- **Lane.** `working`→Working, `blocked`→Needs you, `error`→Failed,
+  `done`/`idle`→Done, everything else→Unknown. `LANES` holds display order.
+- **Sort.** lane order, then newest report first, then session name.
+- **Host keys.** The home server has an empty label in `rex hosts --json`; the
+  internal key is `local` and the display name is `本机`.
+- **Refresh parsing.** `parse_refresh_ms` accepts `500ms`, `5s`, `2.5s`, `2m`,
+  or a bare number of seconds, clamped to 500ms–1h.
+
+## HTTP layer (`src/main.rs`)
+
+`axum` with five routes; anything else is 404. All `/api/*` responses reject a
+non-loopback `Host` header. See [api.md](api.md).
+
+SSE reframes the broadcast into a channel with capacity 8. A slow reader drops
+the oldest items and receives the current snapshot on the next recv — the board
+only ever wants the newest state.
+
+`include_str!` embeds both `src/web/index.html` and `src/rex_board.lua`.
+
+## Terminal panel (`src/panel.rs`)
+
+Pure function: `render(&BoardState, width, height) -> String`, no I/O, no
+dependencies. It:
+
+- measures CJK/emoji as two columns (`char_w`/`text_w`) and clips with `…`;
+- groups cards by lane, one line each, with the right side degrading
+  `cwd · host · session` → `cwd` → truncated status as width shrinks;
+- pads every line to the terminal width and clears to end of line;
+- emits exactly `height` lines, ending with `… 还有 N 张卡片` when cards do not
+  fit.
+
+`main.rs` drives it: alternate screen on, cursor hidden, `SIGWINCH` re-measures,
+`SIGINT`/`SIGTERM` exit, and a `ScreenGuard` restores the terminal on every exit
+path including panics.
+
+## Actions and install (`src/rex_board.lua`, `main.rs`)
+
+`rex-board install`:
+
+1. writes `rex_board.lua` into the Rex config dir with `__BIN__` and `__PORT__`
+   filled in, so the actions do not need `rex-board` on `PATH`;
+2. appends a marked `require("rex_board")` block to `init.lua` unless one is
+   already present (inside or outside the markers);
+3. runs `rex config reload` and fails loudly (exit 1) if it does not reload.
+
+`uninstall` reverses all three: deletes the module, strips the marked block line
+by line (tolerating an older marker wording and a missing end marker), and reloads.
+With nothing left to remove it prints `nothing to uninstall` and exits 0.
+
+The actions call the binary rather than reimplementing collection:
+
+- `board` — `ensure`, then ask the Rex app to open the URL;
+- `board_tab` — `ensure`, then `rex.session.new_window` running
+  `rex-board panel` in a shell-less block (no prompt, no shell startup files),
+  with `exit.on_completion = false` so Ctrl-C leaves the tab readable;
+- `board_url` — `ensure`, return the URL;
+- `board_refresh` — `rex-board refresh [value]`.
+
+## Frontend (`src/web/index.html`)
+
+One file: design tokens (with a `prefers-color-scheme: light` variant), markup,
+and one IIFE. State arrives over SSE; the first paint comes from a plain
+`GET /api/state` so the board is never blank while the stream warms up. Relative
+times are re-rendered every 10s if no event arrived. Host filter and refresh
+selector are pure DOM; the refresh change POSTs to `/api/refresh` and reconnects.
+
+Cards render agent brand marks as bare inline SVG (no tile, no ring); brands
+without a mark fall back to a two-letter tile. Marks drawn in white get an
+`invert()` in light mode.

@@ -1,0 +1,112 @@
+# AGENTS.md
+
+Notes for anyone (human or agent) working on this repo.
+
+## What this is
+
+A Rust single binary that reads live agent status from the `rex` CLI and shows
+it two ways: an HTTP board on `127.0.0.1:4737` (browser) and a terminal panel.
+No persistence, no history, no provenance — only what is running right now.
+
+## Build & run
+
+```sh
+cargo build --release                                  # ~3s
+./target/release/rex-board serve --port 4737           # foreground server
+./target/release/rex-board ensure --port 4737          # background, prints URL
+./target/release/rex-board panel --once                # one panel frame
+./target/release/rex-board install                     # Rex actions + reload
+./target/release/rex-board refresh 5s                  # live interval change
+```
+
+Useful while developing:
+
+```sh
+pkill -f "rex-board serve"; (./target/release/rex-board serve --port 4737 >/tmp/rb.log 2>&1 &)
+curl -s http://127.0.0.1:4737/api/state | python3 -m json.tool | head -40
+COLUMNS=100 LINES=30 ./target/release/rex-board panel --once | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'
+```
+
+## Layout
+
+| File | Role |
+| --- | --- |
+| `src/main.rs` | CLI dispatch, axum routes, SSE, `ensure`, `refresh`, `panel` loop, `install`/`uninstall` |
+| `src/collector.rs` | Per-host scanner (`rex do` Lua snapshot) + event watcher (`rex events`), in-memory `BoardState`, broadcast |
+| `src/model.rs` | `RawBlock`/`Record`/`Card`/`BoardState`, lane derivation, agent matching, refresh parsing |
+| `src/panel.rs` | Pure terminal renderer: `render(&BoardState, width, height) -> String` |
+| `src/rex_board.lua` | Rex action module; `__BIN__`/`__PORT__` substituted at install time |
+| `src/web/index.html` | Whole frontend: CSS tokens, markup, and one IIFE of JS |
+
+`src/web/index.html` is included with `include_str!`, so a frontend change needs
+a rebuild. It has no dependencies and no build step — keep it that way.
+
+## Conventions
+
+- **The panel and the web board read the same `/api/state`.** Never add
+  collection logic to `panel.rs` or the page; if the two disagree, the bug is in
+  the JSON or in one renderer.
+- **Lane semantics live in one place**: `lane_for()` in `model.rs`. Both UIs
+  only map lane ids to words. A new state belongs there, not in CSS.
+- **Status wording is shared** — panel `status_text`/`blocked_word` must match
+  the web board's `statusLine`.
+- **Arrays from Lua need `#[serde(deserialize_with = "lenient_vec")]`.**
+  Lua's empty table encodes as `{}`, not `[]`.
+- **Rex action `keywords` must be a string** (`"a b c"`), never a Lua array —
+  a table there makes `rex config reload` fail and leaves the actions missing.
+- **Loopback only.** The server binds `127.0.0.1` and `host_is_local()` rejects
+  foreign `Host` headers (DNS rebinding). Do not add a bind address flag.
+- **No colored bars, no shadows, no gradients, no all-caps** on cards. Semantic
+  color only — see `docs/design.md`. This comes from the Orchestrator
+  `DESIGN.md` the board follows.
+- **Panel math is CJK-aware**: use `char_w`/`text_w`/`clip` in `panel.rs`, never
+  `len()`/`chars().count()`. Every line must fit the reported width.
+- **Terminal restore is mandatory**: everything the panel prints goes through
+  the `ScreenGuard` alternate-screen handshake.
+
+## Traps (learned the hard way)
+
+**Rex CLI**
+
+- `session.view` / `list_blocks` fail unless `rex.session.attach` was called
+  first — the snapshot script attaches per session for that reason.
+- `program_status` on a block with no report returns `{records = {}}`; handle it.
+- One `rex do <script>` per host takes ~30ms local, ~470ms remote. Looping
+  per block over the CLI takes seconds — keep the snapshot a single script.
+- `rex events --all --json` prints one JSON object per line, with the event
+  nested under `payload.event`; match on both `session_event`/`event` and
+  `block_event`/`payload.name`.
+- The event stream ends without warning when a host reconnects; the watcher
+  restarts every 3s and the refresh timer heals missed events.
+- `rex do` to a remote host uses `rex -S <host> ...`.
+
+**Screenshots**
+
+Headless Chrome's `--virtual-time-budget` waits for network idle, which an SSE
+stream never reaches — it hangs. Use `--timeout=N` instead:
+
+```sh
+timeout 30 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
+  --window-size=1600,1000 --timeout=7000 \
+  --screenshot=/tmp/rex-dash/shot.png http://127.0.0.1:4737/
+```
+
+Add `--blink-settings=preferredColorScheme=1` to check the light theme.
+
+**Install/uninstall**
+
+Both markers must be handled symmetrically: `install` writes
+`INIT_MARKER_START`/`INIT_MARKER_END`, and `is_marker_start()` also accepts the
+older wording so an older install still uninstalls cleanly. If the end marker is
+missing, uninstall drops through to EOF rather than leaving a half block behind.
+
+## Checks before committing
+
+1. `cargo build --release` is warning-free.
+2. `./target/release/rex-board serve`, then `/api/health` and `/api/state` look
+   right, and `/api/events` streams.
+3. `panel --once` at 120, 80 and 60 columns — no line overflows, no garbling.
+4. Screenshot the board (dark + light) so a visual regression is obvious.
+5. `install` twice (idempotent) and `uninstall` twice (second says
+   `nothing to uninstall`, exit 0).
