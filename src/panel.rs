@@ -432,23 +432,46 @@ fn stacked_body(
     an: &Animated,
     spinner: &str,
 ) -> Vec<String> {
+    // Narrow terminals shrink every indent so nothing spills past `width`;
+    // the stacked layout is the last resort and must survive a 10-column pane.
+    let indent = if width >= 16 { 6 } else { 2 };
+    let ind = " ".repeat(indent);
+    let lane_indent = if width >= 16 { 4 } else { 0 };
+    let inner = width.saturating_sub(indent).max(1);
+
     let mut out: Vec<String> = Vec::new();
     for (id, name, color) in LANES {
         if out.len() >= rows {
             break;
         }
         let cards = by_lane.get(id).cloned().unwrap_or_default();
-        out.push(format!(
-            "  {color}● {name}{RESET} {C_FAINT}{}{RESET}",
-            cards.len()
-        ));
+        // "  ● " is four cells before the label starts; below six columns
+        // there is no room for it, so the label starts at column 0.
+        let bullet = width >= 6;
+        let gutter = if bullet { 4 } else { 0 };
+        let head = format!("{name} {}", cards.len());
+        let head_room = width.saturating_sub(lane_indent + gutter).max(1);
+        for (n, line) in wrap_cells(&head, head_room, head_room).iter().enumerate() {
+            if n == 0 {
+                out.push(if bullet {
+                    format!("{}  {color}● {line}{RESET}", " ".repeat(lane_indent))
+                } else {
+                    format!("{color}{line}{RESET}")
+                });
+            } else {
+                out.push(format!(
+                    "{}{color}{line}{RESET}",
+                    " ".repeat(lane_indent + gutter)
+                ));
+            }
+        }
         if cards.is_empty() {
             if out.len() < rows {
-                out.push(format!("{C_FAINT}    空{RESET}"));
+                out.push(format!("{C_FAINT}{ind}空{RESET}"));
             }
             continue;
         }
-        let inner = width.saturating_sub(6).max(8);
+
         for (i, card) in cards.iter().enumerate() {
             let flash = an.flash_for(card) > 0;
             let row_style = if flash {
@@ -474,25 +497,30 @@ fn stacked_body(
                 let first = title_lines.first().cloned().unwrap_or_default();
                 block.push(justify(
                     format!(
-                        "    {row_style}{color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"
+                        "{ind}{row_style}{color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"
                     ),
-                    4 + head_w + text_w(&first),
+                    indent + head_w + text_w(&first),
                     &format!("{C_FAINT}{age}{RESET}"),
                     age_w,
                     width,
                 ));
                 for extra in title_lines.iter().skip(1) {
-                    block.push(format!("{}{BOLD}{extra}{RESET}", " ".repeat(4 + head_w)));
+                    block.push(format!(
+                        "{}{BOLD}{extra}{RESET}",
+                        " ".repeat(indent + head_w)
+                    ));
                 }
             } else {
+                // Not enough room for a title beside the name: name + age
+                // first, then the title on its own lines under it.
                 let mut first = true;
                 for line in wrap_cells(app, inner.saturating_sub(2), inner.saturating_sub(2)) {
                     let lead = if first {
-                        format!("    {row_style}{color}▍{RESET} ")
+                        format!("{ind}{row_style}{color}▍{RESET} ")
                     } else {
-                        "      ".to_string()
+                        " ".repeat(indent + 2)
                     };
-                    let lw = 6 + text_w(&line);
+                    let lw = indent + 2 + text_w(&line);
                     if first {
                         block.push(justify(
                             format!("{lead}{C_META}{line}{RESET}"),
@@ -506,8 +534,9 @@ fn stacked_body(
                     }
                     first = false;
                 }
-                for line in wrap_cells(&card_title(card), inner, inner) {
-                    block.push(format!("      {BOLD}{line}{RESET}"));
+                let title_room = inner.saturating_sub(2).max(1);
+                for line in wrap_cells(&card_title(card), title_room, title_room) {
+                    block.push(format!("{ind}  {BOLD}{line}{RESET}"));
                 }
             }
 
@@ -518,8 +547,8 @@ fn stacked_body(
             };
             for line in wrap_status(glyph, &word, &detail, inner) {
                 block.push(pad_end(
-                    format!("      {color}{line}{RESET}"),
-                    6 + visible_w(&line),
+                    format!("{ind}{color}{line}{RESET}"),
+                    indent + visible_w(&line),
                     width,
                 ));
             }
@@ -529,7 +558,7 @@ fn stacked_body(
                 let bar_w = inner;
                 let filled = bar_w * p / 100;
                 block.push(format!(
-                    "      {color}{}{RESET}{C_RULE}{}{RESET}",
+                    "{ind}{color}{}{RESET}{C_RULE}{}{RESET}",
                     "█".repeat(filled),
                     "░".repeat(bar_w - filled)
                 ));
@@ -542,8 +571,8 @@ fn stacked_body(
                 .unwrap_or_else(|| "（无工作目录）".into());
             for line in wrap_cells(&cwd, inner, inner) {
                 block.push(pad_end(
-                    format!("{C_META}      {line}{RESET}"),
-                    6 + text_w(&line),
+                    format!("{C_META}{ind}{line}{RESET}"),
+                    indent + text_w(&line),
                     width,
                 ));
             }
@@ -556,8 +585,8 @@ fn stacked_body(
             if !who.is_empty() {
                 for line in wrap_cells(&who, inner, inner) {
                     block.push(pad_end(
-                        format!("{C_FAINT}      {line}{RESET}"),
-                        6 + text_w(&line),
+                        format!("{C_FAINT}{ind}{line}{RESET}"),
+                        indent + text_w(&line),
                         width,
                     ));
                 }
@@ -565,7 +594,12 @@ fn stacked_body(
 
             if out.len() + block.len() > rows {
                 if out.len() < rows {
-                    out.push(format!("{C_FAINT}    … 还有 {} 张{RESET}", cards.len() - i));
+                    let more = format!("… 还有 {} 张", cards.len() - i);
+                    for line in wrap_cells(&more, width.saturating_sub(2).max(1), width.saturating_sub(2).max(1)) {
+                        if out.len() < rows {
+                            out.push(format!("{C_FAINT}  {line}{RESET}"));
+                        }
+                    }
                 }
                 out.truncate(rows);
                 return out;
@@ -576,14 +610,9 @@ fn stacked_body(
             out.push(String::new());
         }
     }
-    while out.len() < rows {
-        out.push(String::new());
-    }
-    out.truncate(rows);
     out
 }
 
-/// Visible width of an ANSI-styled string: escape sequences take no cells.
 fn visible_w(styled: &str) -> usize {
     let mut w = 0usize;
     let mut chars = styled.chars().peekable();
@@ -785,8 +814,11 @@ pub fn render(state: &BoardState, width: usize, height: usize) -> String {
 /// Like [`render`], but keeps animation state across frames so newly seen cards
 /// flash once, cards that change lane flash once, and the spinner ticks.
 pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut Animated) -> String {
-    let width = width.max(40);
-    let height = height.max(8);
+    // No minimum here: a narrow pane must still draw within its columns. The
+    // layout itself degrades (a pane per lane -> stacked -> a bare list), but
+    // every width the terminal actually has is honoured.
+    let width = width.max(1);
+    let height = height.max(1);
     let now = now_ms();
     an.observe(&state.cards);
     let spinner = an.spinner();
@@ -920,9 +952,64 @@ pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut An
         // is how the right pane border used to go missing. `\r\n` starts every
         // row at column 0 whatever the wrap state, and the frame ends without
         // an erase-to-end-of-display for the same reason.
-        .map(|l| format!("\x1b[K{}{RESET}", l.trim_end_matches(' ')))
+        .map(|l| format!("\x1b[K{}{RESET}", fit_cells(l.trim_end_matches(' '), width)))
         .collect::<Vec<_>>()
         .join("\r\n")
+}
+
+/// Last-resort width guard: drop whole characters past `width` cells, keeping
+/// escape sequences intact. Layout already wraps, so this only ever fires for
+/// a terminal too narrow to hold even one wide (CJK) character.
+fn fit_cells(line: &str, width: usize) -> String {
+    if text_w(&plain_ansi(line)) <= width {
+        return line.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0usize;
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\x1b' {
+            out.push(c);
+            if it.peek() == Some(&'[') {
+                out.push(it.next().unwrap());
+                for n in it.by_ref() {
+                    out.push(n);
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        let cw = char_w(c);
+        if w + cw > width {
+            break;
+        }
+        w += cw;
+        out.push(c);
+    }
+    out
+}
+
+/// A styled line without its escape sequences, for width checks.
+fn plain_ansi(line: &str) -> String {
+    let mut out = String::new();
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\x1b' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                for n in it.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Age of an epoch-millisecond stamp, for the chrome lines.
@@ -995,15 +1082,33 @@ fn title_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
         )];
     }
 
-    // Narrow: brand line, hosts wrapped under it, summary wrapped below.
-    let mut out = vec![brand_styled];
+    // Narrow: brand, hosts and summary wrap onto their own lines. The indent
+    // shrinks with the terminal so even a 10-column pane keeps every cell
+    // inside its border instead of spilling past it.
+    let indent = if width >= 16 {
+        4
+    } else if width >= 4 {
+        2
+    } else {
+        0
+    };
+    let pad = " ".repeat(indent);
+    let mut out: Vec<String> = if brand_w <= width {
+        vec![brand_styled]
+    } else {
+        wrap_cells(&brand_plain, width, width)
+            .into_iter()
+            .map(|l| format!("{C_FAINT}{l}{RESET}"))
+            .collect()
+    };
+    let room = width.saturating_sub(indent).max(1);
     if !hosts.is_empty() {
-        for line in wrap_cells(&hosts, width.saturating_sub(4), width.saturating_sub(4)) {
-            out.push(format!("{C_META}    {line}{RESET}"));
+        for line in wrap_cells(&hosts, room, room) {
+            out.push(format!("{C_META}{pad}{line}{RESET}"));
         }
     }
-    for line in wrap_cells(&right, width.saturating_sub(4), width.saturating_sub(4)) {
-        out.push(format!("{C_FAINT}    {line}{RESET}"));
+    for line in wrap_cells(&right, room, room) {
+        out.push(format!("{C_FAINT}{pad}{line}{RESET}"));
     }
     out
 }
@@ -1020,9 +1125,14 @@ fn footer_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
         refresh_label(state.refresh_ms),
         age
     );
-    wrap_cells(&text, width.saturating_sub(2), width.saturating_sub(2))
+    // A 2-cell gutter, dropped when the terminal is narrower than that: at
+    // 3 columns even one wide character would not fit after the indent.
+    let indent = if width >= 4 { 2 } else { 0 };
+    let pad = " ".repeat(indent);
+    let room = width.saturating_sub(indent).max(1);
+    wrap_cells(&text, room, room)
         .into_iter()
-        .map(|l| format!("{C_FAINT}  {l}{RESET}"))
+        .map(|l| format!("{C_FAINT}{pad}{l}{RESET}"))
         .collect()
 }
 
@@ -1259,8 +1369,10 @@ mod tests {
     #[test]
     fn every_line_fits_the_terminal() {
         let st = state();
-        for w in [40usize, 60, 76, 80, 100, 120, 140, 160, 180, 200, 260] {
-            for h in [8usize, 12, 20, 26, 34, 44] {
+        for w in [
+            1usize, 2, 3, 4, 5, 8, 12, 16, 20, 30, 40, 60, 76, 80, 100, 120, 140, 160, 180, 200, 260,
+        ] {
+            for h in [1usize, 2, 3, 4, 5, 6, 8, 12, 20, 26, 34, 44] {
                 let frame = render(&st, w, h);
                 let lines = plain(&frame);
                 assert_eq!(lines.len(), h, "row count for {w}x{h}");
