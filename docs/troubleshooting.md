@@ -94,6 +94,19 @@ A pane that cannot fit every card says how many are left (`… 还有 N 张`) an
 points at the full-screen board. Press `f` to cycle hosts if the missing cards
 are on another machine.
 
+## `board_focus` cannot find or focus a session
+
+- `session ... not found` means the card belongs to another host; the action
+  should have routed it through `rex-board focus --host <host>`, which runs
+  `rex -S <host> do`. Re-run `rex-board install` after upgrading so the installed
+  Lua module matches the binary.
+- `stream is not attached to session` (409) means the control stream has not
+  attached yet; `rex-board focus` attaches first, so this only shows up if you
+  call `session.focus_block` yourself from a script.
+- `the request being handled did not list one` means a config-loaded action tried
+  `rex.server("<label>")` for a host its request did not carry. Use the CLI.
+- Check `rex hosts --json` and `rex-board hosts` list the same labels.
+
 ## Screenshots hang
 
 Headless Chrome with `--virtual-time-budget` waits for network idle; an SSE

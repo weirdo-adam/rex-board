@@ -312,20 +312,39 @@ rex.action{
       return { focused = false, reason = "no target" }
     end
 
-    local res, err = rex.session.focus_block{
-      session_id = target.session_id,
-      block_id = target.block_id,
-    }
-    if res == nil then
+    -- Focusing goes through the CLI: a card collected from another host lives
+    -- in that host's Rex server, and a config-loaded action has no handle on it
+    -- (`rex.server(label)` says "the request being handled did not list one"),
+    -- so `rex-board focus` re-runs `rex -S <host> do` for us. The session also
+    -- has to be attached to that control stream first, or the call fails with
+    -- `409 stream is not attached to session`.
+    local host = trim(target.host or "local")
+    local r = rex.exec({
+      BIN,
+      "focus",
+      "--host",
+      host,
+      "--session",
+      tostring(target.session_id),
+      "--block",
+      tostring(target.block_id),
+    }, { timeout = 20 })
+    if r == nil then
+      show_result("Agent Board", "could not run " .. BIN, "try again", "alert")
+      return { focused = false, reason = "cannot run rex-board" }
+    end
+    if not r.ok then
+      local why = trim(r.stderr ~= "" and r.stderr or r.stdout)
       show_result(
         "Agent Board",
-        "could not focus " .. tostring(target.block_id),
-        tostring(err),
+        "could not focus " .. tostring(target.block_id) .. " on " .. host,
+        why,
         "alert")
-      return { focused = false, reason = tostring(err) }
+      return { focused = false, reason = why }
     end
     return {
       focused = true,
+      host = host,
       session_id = target.session_id,
       block_id = target.block_id,
       app = target.app,

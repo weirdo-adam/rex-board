@@ -20,6 +20,7 @@ cargo build --release                                  # ~3s
 ./target/release/rex-board hosts                       # read the aggregated hosts
 ./target/release/rex-board hosts local,remote-vm       # replace them live
 ./target/release/rex-board cards                       # live cards as JSON
+./target/release/rex-board focus --session S --block B # focus a pane
 ```
 
 Useful while developing:
@@ -61,6 +62,12 @@ a rebuild. It has no dependencies and no build step — keep it that way.
   foreign `Host` headers (DNS rebinding) on every `/api/*` route, and
   `origin_is_local()` rejects a cross-origin `Origin` on the write routes. Do not
   add a bind address flag.
+- **Focusing another host goes through the CLI.** A config-loaded action has no
+  `rex.server(label)` handle for a host the request did not list, so `board_focus`
+  shells out to `rex-board focus --host H ...`, which runs `rex -S H do` and
+  attaches the session before `session.focus_block` (without the attach the
+  server answers 409). Do not call `session.focus_block` straight from the
+  action for a remote card.
 - **The panel never assumes a size.** `render_frame` clamps width and height to
   `1`, layout degrades (panes → stacked → bare list) and `fit_cells` is the only
   last resort. Never reintroduce a minimum width.

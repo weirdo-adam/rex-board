@@ -41,7 +41,7 @@ After installing, five Rex actions exist:
 | `board_tab` | Opens a new tab in the current session running `rex-board panel` (optional `value=5s` sets the scan interval) |
 | `board_url` | Starts the server, copies its address to the clipboard and shows it |
 | `board_refresh` | Prompts for or sets the rescan interval (`rex do board_refresh value=5s`) |
-| `board_focus` | Picks a live agent and focuses the Rex session/pane it runs in (`rex do board_focus value=<session_id|block_id>`) |
+| `board_focus` | Picks a live agent and focuses the Rex session/pane it runs in, on any aggregated host (`rex do board_focus value=<session_id|block_id>`) |
 
 They are also in the command palette under **Agent Board**.
 
@@ -54,6 +54,7 @@ rex-board panel      [--port N] [--once]              # terminal view; --once = 
 rex-board refresh    [VALUE]                          # read/change the interval on a live server
 rex-board hosts      [a,b]                            # read/replace the aggregated hosts, live
 rex-board cards      [--port N]                       # print the live cards as JSON
+rex-board focus      --session SID --block BID [--host H]   # focus that pane
 rex-board install    [--port N]
 rex-board uninstall
 rex-board status

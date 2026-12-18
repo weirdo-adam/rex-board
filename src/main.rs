@@ -47,8 +47,26 @@ struct AppState {
     port: u16,
 }
 
+/// Restore the default SIGPIPE behaviour so `rex-board ... | head` ends the
+/// process quietly instead of panicking on a closed stdout.
+#[cfg(unix)]
+fn default_sigpipe() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIGPIPE: i32 = 13;
+    const SIG_DFL: usize = 0;
+    unsafe {
+        signal(SIGPIPE, SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn default_sigpipe() {}
+
 #[tokio::main]
 async fn main() {
+    default_sigpipe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("serve");
 
@@ -60,6 +78,7 @@ async fn main() {
         "refresh" => cmd_refresh(rest).await,
         "cards" => cmd_cards(rest).await,
         "hosts" => cmd_hosts(rest).await,
+        "focus" => cmd_focus(rest).await,
         "install" => cmd_install(rest).await,
         "uninstall" => cmd_uninstall(rest).await,
         "status" => cmd_status(rest).await,
@@ -106,6 +125,9 @@ Usage:
       Print the cards the board currently shows (JSON by default).
   rex-board hosts      [--port N] [a,b]
       Print the aggregated hosts, or replace them on the running server.
+  rex-board focus      --session SID --block BID [--host H]
+      Focus a live agent's pane, routing through `rex -S H` when the card came
+      from another host.
 
 Environment:
   REX_BOARD_PORT     port to listen on (default {DEFAULT_PORT})
@@ -925,6 +947,79 @@ async fn cmd_hosts(args: &[String]) -> i32 {
             eprintln!("rex-board: no board server on port {port}");
             1
         }
+    }
+}
+
+/// The Lua run by `rex do` to focus a block. `session.attach` first is
+/// required: a control stream that has not attached to the session gets
+/// `409 stream is not attached to session`.
+const FOCUS_LUA: &str = r#"
+local s, b = rex.args.s, rex.args.b
+local _, aerr = rex.session.attach{ session_id = s }
+local r, e = rex.session.focus_block{ session_id = s, block_id = b }
+if r == nil then
+  return { focused = false, err = tostring(e or aerr) }
+end
+return { focused = true, revision = r.revision }
+"#;
+
+/// `rex-board focus --session SID --block BID [--host H]` — focus a card's pane.
+///
+/// A card collected from another host lives in that host's Rex server, and a
+/// config-loaded action has no `rex.server(label)` handle for it (its request
+/// carries no server list), so this goes through the CLI with `-S <host>`.
+async fn cmd_focus(args: &[String]) -> i32 {
+    let sid = flag(args, "--session").unwrap_or_default();
+    let bid = flag(args, "--block").unwrap_or_default();
+    let host = flag(args, "--host").unwrap_or_else(|| "local".to_string());
+    if sid.is_empty() || bid.is_empty() {
+        eprintln!("rex-board: focus needs --session and --block");
+        return 2;
+    }
+
+    let mut cmd = tokio::process::Command::new(collector::rex_bin());
+    if !host.is_empty() && host != "local" {
+        cmd.arg("-S").arg(&host);
+    }
+    let out = cmd
+        .args(["do", "-e", FOCUS_LUA, "--json"])
+        .arg(format!("s={sid}"))
+        .arg(format!("b={bid}"))
+        .output()
+        .await;
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("rex-board: could not run rex: {e}");
+            return 1;
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        let msg = if stderr.trim().is_empty() {
+            stdout.trim().to_string()
+        } else {
+            stderr.trim().to_string()
+        };
+        eprintln!("rex-board: could not focus on {host}: {msg}");
+        return 1;
+    }
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
+    if v.get("focused").and_then(|f| f.as_bool()).unwrap_or(false) {
+        println!(
+            "{}",
+            json!({ "focused": true, "host": host, "session_id": sid, "block_id": bid })
+        );
+        0
+    } else {
+        let msg = v
+            .get("err")
+            .and_then(|e| e.as_str())
+            .unwrap_or("no such block")
+            .to_string();
+        eprintln!("rex-board: could not focus on {host}: {msg}");
+        1
     }
 }
 

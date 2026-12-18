@@ -143,9 +143,19 @@ The actions call the binary rather than reimplementing collection:
   palette or a key, it first reads the current interval and prompts with
   `rex.ui.input`, then confirms the applied value with `rex.ui.pick`. From the
   CLI an empty argument just reports the current interval, as before.
-- `board_focus` — `rex-board cards`, then `rex.session.focus_block` on the
-  chosen card's `session_id` / `block_id`. With no `value` the palette lists the
-  cards that report a session; `value=<session_id|block_id>` jumps straight there.
+- `board_focus` — `rex-board cards` for the picker, then `rex-board focus`
+  with the chosen `session_id` / `block_id` and `host`. With no `value` the
+  palette lists the cards that report a session; `value=<session_id|block_id>`
+  jumps straight there.
+
+Focusing is deliberately not a `rex.session.focus_block` call inside the
+action. Two things get in the way: a config-loaded action runs on the local
+server and its request lists no remote servers, so `rex.server("remote-vm")`
+fails with *the request being handled did not list one*; and a control stream
+that has not attached to the session gets `409 stream is not attached to
+session`. `rex-board focus` sidesteps both by running `rex -S <host> do -e …`
+(attach, then focus) with a 20s timeout and reporting the server's message on
+failure.
 
 ## Frontend (`src/web/index.html`)
 
