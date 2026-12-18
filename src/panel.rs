@@ -595,7 +595,11 @@ fn stacked_body(
             if out.len() + block.len() > rows {
                 if out.len() < rows {
                     let more = format!("… 还有 {} 张", cards.len() - i);
-                    for line in wrap_cells(&more, width.saturating_sub(2).max(1), width.saturating_sub(2).max(1)) {
+                    for line in wrap_cells(
+                        &more,
+                        width.saturating_sub(2).max(1),
+                        width.saturating_sub(2).max(1),
+                    ) {
                         if out.len() < rows {
                             out.push(format!("{C_FAINT}  {line}{RESET}"));
                         }
@@ -1370,7 +1374,8 @@ mod tests {
     fn every_line_fits_the_terminal() {
         let st = state();
         for w in [
-            1usize, 2, 3, 4, 5, 8, 12, 16, 20, 30, 40, 60, 76, 80, 100, 120, 140, 160, 180, 200, 260,
+            1usize, 2, 3, 4, 5, 8, 12, 16, 20, 30, 40, 60, 76, 80, 100, 120, 140, 160, 180, 200,
+            260,
         ] {
             for h in [1usize, 2, 3, 4, 5, 6, 8, 12, 20, 26, 34, 44] {
                 let frame = render(&st, w, h);
