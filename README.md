@@ -38,9 +38,9 @@ After installing, three Rex actions exist:
 | Action | What it does |
 | --- | --- |
 | `board` | Starts the server if needed and opens the board in the Rex client browser |
-| `board_tab` | Opens a new tab in the current session running `rex-board panel` |
-| `board_url` | Starts the server and returns its address |
-| `board_refresh` | Reads or sets the rescan interval (`rex do board_refresh value=5s`) |
+| `board_tab` | Opens a new tab in the current session running `rex-board panel` (optional `value=5s` sets the scan interval) |
+| `board_url` | Starts the server, copies its address to the clipboard and shows it |
+| `board_refresh` | Prompts for or sets the rescan interval (`rex do board_refresh value=5s`) |
 
 They are also in the command palette under **Agent Board**.
 

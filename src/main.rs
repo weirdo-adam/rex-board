@@ -57,7 +57,7 @@ async fn main() {
         "refresh" => cmd_refresh(rest).await,
         "install" => cmd_install(rest).await,
         "uninstall" => cmd_uninstall(rest).await,
-        "status" => cmd_status().await,
+        "status" => cmd_status(rest).await,
         "version" | "--version" | "-V" => {
             println!("rex-board {VERSION}");
             0
@@ -93,8 +93,8 @@ Usage:
       `rex do board_refresh`).
   rex-board uninstall
       Remove the installed actions from the Rex config.
-  rex-board status
-      Print whether a board server is running on the default port.
+  rex-board status     [--port N]
+      Print whether a board server is running.
   rex-board refresh    [VALUE]
       Show the running server's rescan interval, or change it (e.g. 5s, 500ms, 2m).
 
@@ -124,7 +124,11 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 fn port_flag(args: &[String]) -> u16 {
     flag(args, "--port")
         .and_then(|s| s.parse().ok())
-        .or_else(|| std::env::var("REX_BOARD_PORT").ok().and_then(|s| s.parse().ok()))
+        .or_else(|| {
+            std::env::var("REX_BOARD_PORT")
+                .ok()
+                .and_then(|s| s.parse().ok())
+        })
         .unwrap_or(DEFAULT_PORT)
 }
 
@@ -246,10 +250,7 @@ async fn health(AxumState(st): AxumState<AppState>) -> impl IntoResponse {
     }))
 }
 
-async fn api_state(
-    AxumState(st): AxumState<AppState>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+async fn api_state(AxumState(st): AxumState<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if !host_is_local(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -259,7 +260,10 @@ async fn api_state(
 
 /// GET /api/refresh → the current interval. POST /api/refresh?ms=5000 (or a
 /// JSON body `{"ms":5000}`) → change it for every host, live.
-async fn api_refresh_get(AxumState(st): AxumState<AppState>, headers: HeaderMap) -> impl IntoResponse {
+async fn api_refresh_get(
+    AxumState(st): AxumState<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     if !host_is_local(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -280,9 +284,7 @@ async fn api_refresh_post(
     // `ms=2000` is taken literally (milliseconds); `refresh=5s` is parsed as a
     // human value. A JSON body accepts either key the same way.
     let json_body = serde_json::from_str::<Value>(&body).ok();
-    let json_num = |key: &str| -> Option<u64> {
-        json_body.as_ref()?.get(key)?.as_u64()
-    };
+    let json_num = |key: &str| -> Option<u64> { json_body.as_ref()?.get(key)?.as_u64() };
 
     let parsed: Option<u64> = if let Some(v) = q.get("ms").and_then(|v| v.parse::<u64>().ok()) {
         Some(clamp_refresh_ms(v))
@@ -290,18 +292,15 @@ async fn api_refresh_post(
         Some(v)
     } else if let Some(v) = json_num("ms") {
         Some(clamp_refresh_ms(v))
-    } else if let Some(v) = json_body
-        .as_ref()
-        .and_then(|b| b.get("refresh"))
-        .and_then(|v| match v {
-            Value::String(s) => parse_refresh_ms(s),
-            Value::Number(n) => n.as_u64().map(clamp_refresh_ms),
-            _ => None,
-        })
-    {
-        Some(v)
     } else {
-        None
+        json_body
+            .as_ref()
+            .and_then(|b| b.get("refresh"))
+            .and_then(|v| match v {
+                Value::String(s) => parse_refresh_ms(s),
+                Value::Number(n) => n.as_u64().map(clamp_refresh_ms),
+                _ => None,
+            })
     };
 
     match parsed {
@@ -320,10 +319,7 @@ async fn api_refresh_post(
     }
 }
 
-async fn api_events(
-    AxumState(st): AxumState<AppState>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+async fn api_events(AxumState(st): AxumState<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if !host_is_local(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -541,11 +537,8 @@ fn detach(_cmd: &mut std::process::Command) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn cmd_status() -> i32 {
-    let port = std::env::var("REX_BOARD_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
+async fn cmd_status(args: &[String]) -> i32 {
+    let port = port_flag(args);
     match probe(port).await {
         Some(v) => {
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -563,7 +556,8 @@ async fn cmd_status() -> i32 {
 fn http_post(port: u16, path: &str) -> Option<String> {
     use std::io::{Read, Write as _};
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
     let req = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\nUser-Agent: rex-board/{VERSION}\r\n\r\n"
@@ -630,7 +624,7 @@ async fn cmd_refresh(args: &[String]) -> i32 {
                     .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
                     .unwrap_or(false);
                 if ok {
-                    println!("refresh {}", human_ms(ms));
+                    println!("{}", human_ms(ms));
                     0
                 } else {
                     eprintln!("rex-board: server refused the change: {body}");
@@ -646,9 +640,9 @@ async fn cmd_refresh(args: &[String]) -> i32 {
 }
 
 fn human_ms(ms: u64) -> String {
-    if ms % 60_000 == 0 {
+    if ms.is_multiple_of(60_000) {
         format!("{}m", ms / 60_000)
-    } else if ms % 1000 == 0 {
+    } else if ms.is_multiple_of(1000) {
         format!("{}s", ms / 1000)
     } else if ms < 1000 {
         format!("{ms}ms")
@@ -733,8 +727,14 @@ async fn run_panel_loop(port: u16) -> i32 {
     // publishes, so the extra reads are cheap loopback GETs.
     let mut beat_ms: u64 = 1000;
     let mut next_poll = tokio::time::Instant::now();
+    // Animation frames: the spinner and the one-shot flashes advance on their
+    // own fast tick, without re-reading `/api/state` (a loopback GET is cheap
+    // but pointless — the state only changes when the collector publishes).
+    const TICK_MS: u64 = 110;
+    let mut next_tick = tokio::time::Instant::now() + Duration::from_millis(TICK_MS);
     let mut last: Option<BoardState> = None;
     let mut last_frame = String::new();
+    let mut anim = panel::Animated::default();
 
     loop {
         tokio::select! {
@@ -767,12 +767,17 @@ async fn run_panel_loop(port: u16) -> i32 {
                 }
                 next_poll = tokio::time::Instant::now() + Duration::from_millis(beat_ms);
             }
+            _ = tokio::time::sleep_until(next_tick) => {
+                next_tick = tokio::time::Instant::now() + Duration::from_millis(TICK_MS);
+            }
         }
 
         // A resize or a new state both land here, so the next frame is fresh.
+        // `render_frame` carries the card set across frames: new cards and
+        // cards that changed lane flash once, and the working spinner ticks.
         let (w, h) = size;
         let frame = match &last {
-            Some(st) => panel::render(st, w, h),
+            Some(st) => panel::render_frame(st, w, h, &mut anim),
             None => format!("\x1b[2J\x1b[H  Connecting to rex-board on port {port}…"),
         };
         if frame != last_frame {
@@ -841,7 +846,10 @@ async fn cmd_install(args: &[String]) -> i32 {
         eprintln!("rex-board: cannot write {}: {e}", module_path.display());
         return 1;
     }
-    println!("installed {} (binary {bin}, port {port})", module_path.display());
+    println!(
+        "installed {} (binary {bin}, port {port})",
+        module_path.display()
+    );
 
     // 2. `require("rex_board")` in init.lua, once, inside a marked block so an
     //    uninstall can take it back out without touching hand-written lines.
@@ -913,7 +921,7 @@ fn rex_reload() -> bool {
     }
 }
 
-async fn cmd_uninstall(_args: &[String]) -> i32 {
+async fn cmd_uninstall(args: &[String]) -> i32 {
     let Some(dir) = rex_config_dir() else {
         eprintln!("rex-board: cannot find HOME to locate the Rex config directory");
         return 1;
@@ -965,13 +973,19 @@ async fn cmd_uninstall(_args: &[String]) -> i32 {
                 eprintln!("rex-board: cannot write {}: {e}", init_path.display());
                 return 1;
             }
-            println!("removed require(\"{LUA_MODULE}\") from {}", init_path.display());
+            println!(
+                "removed require(\"{LUA_MODULE}\") from {}",
+                init_path.display()
+            );
             removed_any = true;
         }
     }
 
     if !removed_any {
-        println!("nothing to uninstall: no rex-board files in {}", dir.display());
+        println!(
+            "nothing to uninstall: no rex-board files in {}",
+            dir.display()
+        );
         return 0;
     }
 
@@ -979,10 +993,7 @@ async fn cmd_uninstall(_args: &[String]) -> i32 {
         eprintln!("rex-board: the files are gone, but the Rex config did not reload");
         return 1;
     }
-    let port = std::env::var("REX_BOARD_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
+    let port = port_flag(args);
     if probe(port).await.is_some() {
         println!(
             "note: the board server is still running on port {port} (quit it with: pkill -f 'rex-board serve')"

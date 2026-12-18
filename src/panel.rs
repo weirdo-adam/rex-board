@@ -7,9 +7,11 @@
 //! the web tokens, so a lane looks the same in both places.
 
 use crate::model::{BoardState, Card};
+use std::collections::HashMap;
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
+const REV: &str = "\x1b[7m";
 
 // Semantic colours, the 256-colour twins of the web tokens.
 const C_WORKING: &str = "\x1b[38;5;111m";
@@ -22,6 +24,13 @@ const C_UNKNOWN: &str = "\x1b[38;5;245m";
 const C_RULE: &str = "\x1b[38;5;240m";
 const C_META: &str = "\x1b[38;5;245m";
 const C_FAINT: &str = "\x1b[38;5;242m";
+
+/// How many frames an entering / lane-changing card stays highlighted.
+const ENTER_FLASH: u8 = 4;
+const CHANGE_FLASH: u8 = 3;
+
+/// The braille spinner for working cards (the web card's spinner, in cells).
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const LANES: [(&str, &str, &str); 5] = [
     ("working", "Working", C_WORKING),
@@ -52,32 +61,69 @@ fn char_w(c: char) -> usize {
         | 0x1F300..=0x1FAFF
         | 0x20000..=0x3FFFD
     );
-    if wide { 2 } else { 1 }
+    if wide {
+        2
+    } else {
+        1
+    }
 }
 
 fn text_w(s: &str) -> usize {
     s.chars().map(char_w).sum()
 }
 
-/// Cut `s` to at most `width` cells, marking the cut with an ellipsis.
-fn clip(s: &str, width: usize) -> String {
-    if text_w(s) <= width {
-        return s.to_string();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in s.chars() {
-        let w = char_w(c);
-        if used + w > width.saturating_sub(1) {
-            break;
+/// Wrap plain text to cell widths, never truncating: line 0 gets `first`
+/// cells, later lines `rest`. Breaks prefer a space, `·`, `/` or `-` boundary
+/// and fall back to a hard cell cut when a single word is wider than the line.
+fn wrap_cells(s: &str, first: usize, rest: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for para in s.split('\n') {
+        let chars: Vec<char> = para.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let room = if out.is_empty() { first } else { rest }.max(1);
+            let mut w = 0usize;
+            let mut j = i;
+            let mut last_break: Option<usize> = None;
+            while j < chars.len() {
+                let cw = char_w(chars[j]);
+                if w + cw > room {
+                    break;
+                }
+                w += cw;
+                j += 1;
+                if matches!(chars[j - 1], ' ' | '·' | '/' | '-') {
+                    last_break = Some(j);
+                }
+            }
+            if j < chars.len() {
+                if let Some(b) = last_break {
+                    if b > i {
+                        j = b;
+                    }
+                }
+                if j == i {
+                    j = i + 1; // a single wide char that cannot fit: emit it anyway
+                }
+            }
+            let line: String = chars[i..j].iter().collect();
+            let line = line.trim_end().to_string();
+            let mut next = j;
+            while next < chars.len() && chars[next] == ' ' {
+                next += 1;
+            }
+            if !line.is_empty() || j >= chars.len() {
+                out.push(line);
+            }
+            i = next;
         }
-        out.push(c);
-        used += w;
+        if chars.is_empty() {
+            out.push(String::new());
+        }
     }
-    out.push('…');
+    if out.is_empty() {
+        out.push(String::new());
+    }
     out
 }
 
@@ -131,49 +177,29 @@ fn status_parts(card: &Card) -> (String, String) {
     }
 }
 
-/// `glyph word · detail`, wrapped onto continuation lines (indented by three)
-/// when the pane is too narrow. Detail is kept whenever it can fit at all.
+/// `glyph word · detail` wrapped to `width` cells. Nothing is ever cut: when the
+/// pane is too narrow the detail continues on hanging lines under the word.
 fn wrap_status(glyph: &str, word: &str, detail: &str, width: usize) -> Vec<String> {
     let head = format!("{glyph} {word}");
     if detail.is_empty() {
-        return vec![clip(&head, width)];
+        return wrap_cells(&head, width, width);
     }
     let joined = format!("{head} · {detail}");
     if text_w(&joined) <= width {
         return vec![joined];
     }
-    // Word on its own line, then the detail wrapped underneath.
-    let mut out = vec![clip(&head, width)];
-    let avail = width.saturating_sub(3);
-    if avail < 4 {
-        out.push(clip(&format!("   · {detail}"), width));
+    let mut out = wrap_cells(&head, width, width);
+    // The bullet sits two cells in, so continuation lines align under it.
+    const HANG: usize = 5;
+    if width < HANG + 4 {
+        // No room for the hanging column: let the wrap run to the edge.
+        out.extend(wrap_cells(detail, width, width));
         return out;
     }
-    let mut rest = detail.to_string();
-    let mut first = true;
-    while !rest.is_empty() && out.len() < 3 {
-        // Continuation lines hang off the `· ` bullet, so they read as part of
-        // the same status rather than as a new field.
-        let marker = if first { "   · " } else { "     " };
-        let room = width.saturating_sub(text_w(marker));
-        let mut shown = String::new();
-        let mut used = 0usize;
-        for c in rest.chars() {
-            let w = char_w(c);
-            if used + w > room {
-                break;
-            }
-            shown.push(c);
-            used += w;
-        }
-        out.push(format!("{marker}{shown}"));
-        first = false;
-        rest = rest.chars().skip(shown.chars().count()).collect();
-    }
-    if !rest.is_empty() {
-        if let Some(last) = out.last_mut() {
-            *last = clip(&format!("{last}…"), width);
-        }
+    let avail = width - HANG;
+    for (i, piece) in wrap_cells(detail, avail, avail).iter().enumerate() {
+        let marker = if i == 0 { "   · " } else { "     " };
+        out.push(format!("{marker}{piece}"));
     }
     out
 }
@@ -188,36 +214,161 @@ fn card_title(card: &Card) -> String {
         .unwrap_or_else(|| card.app.clone())
 }
 
-/// Rows of one card, each `cw` cells wide: title with the agent name leading
-/// (the web card's avatar), then status + age, the progress bar when the agent
-/// reports one, then cwd and session · host — the web card's field order.
-fn card_rows(card: &Card, color: &str, cw: usize, now: u64) -> Vec<String> {
+/// What an animation pass knows about the cards it is drawing.
+///
+/// The panel redraws every tick, so animation state has to be keyed on
+/// something stable: `block_id` when the card has one, plus its lane so a card
+/// that changed lane flashes once.
+#[derive(Default, Clone)]
+pub struct Animated {
+    /// Frames left in a one-shot highlight, keyed by `key@state`.
+    flashes: HashMap<String, u8>,
+    /// A snapshot of the previous frame's keys, to seed `seen` and `flashes`.
+    prev_key: HashMap<String, String>,
+    /// Whether any frame has been drawn yet (the first frame never flashes).
+    saw_any: bool,
+}
+
+fn card_key(card: &Card) -> String {
+    if !card.block_id.is_empty() {
+        card.block_id.clone()
+    } else {
+        format!("{}:{}:{}", card.host, card.session, card.app)
+    }
+}
+
+impl Animated {
+    /// Fold this frame's cards in: brand-new cards start an enter flash, cards
+    /// that moved lane start a lane flash, and the spinner phase advances.
+    pub fn observe(&mut self, cards: &[Card]) {
+        let mut next_key = HashMap::new();
+        for c in cards {
+            let id = card_key(c);
+            let state = format!("{}|{}", c.lane, c.state.as_deref().unwrap_or(""));
+            let flash_key = format!("{id}@{state}");
+            match self.prev_key.get(&id) {
+                None => {
+                    if self.saw_any {
+                        self.flashes.insert(flash_key.clone(), ENTER_FLASH);
+                    }
+                }
+                Some(prev) if prev != &state => {
+                    self.flashes.insert(flash_key.clone(), CHANGE_FLASH);
+                }
+                Some(_) => {}
+            }
+            next_key.insert(id.clone(), state);
+        }
+        self.prev_key = next_key;
+        self.saw_any = true;
+
+        // Step the active flashes; anything at zero is dropped.
+        self.flashes.retain(|_, n| {
+            *n = n.saturating_sub(1);
+            *n > 0
+        });
+    }
+
+    fn flash_for(&self, card: &Card) -> u8 {
+        let state = format!("{}|{}", card.lane, card.state.as_deref().unwrap_or(""));
+        self.flashes
+            .get(&format!("{}@{}", card_key(card), state))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The spinner advances once per frame; 80ms frames keep it smooth.
+    pub fn spinner(&self) -> &'static str {
+        static TICK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let t = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SPINNER[t % SPINNER.len()]
+    }
+}
+
+/// One styled card row: a title row and its wrapped status / bar / meta rows.
+fn card_rows(
+    card: &Card,
+    color: &str,
+    cw: usize,
+    now: u64,
+    an: &Animated,
+    spinner: &str,
+) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
 
-    // 1. Title, with the agent name standing in for the web card's avatar and
-    // the report age right-aligned. In a five-column terminal the pane is far
-    // narrower than a web card, so the age rides here to keep the status line
-    // whole.
+    // A one-shot highlight on enter / lane change. `[7m` reverse video is
+    // the terminal's version of the web card's lane flash and needs no new
+    // colour.
+    let flash = an.flash_for(card) > 0;
+    let row_style = if flash {
+        REV.to_string()
+    } else {
+        String::new()
+    };
+
+    // 1. Title row: the agent name leads (the web card's avatar), the title
+    // follows, and the age rides at the right edge. Everything wraps: the pane
+    // is a quarter of a web card, so the age drops to its own line rather than
+    // pushing the title out.
     let age_text = ago_at(card.updated_at.as_deref(), now);
     let age_w = text_w(&age_text);
-    let app = clip(card.app.as_str(), 8);
-    let app_w = text_w(&app);
-    let lead = if app_w > 0 { app_w + 2 } else { 0 };
+    let app = card.app.as_str();
+    let app_w = text_w(app);
     let reserve = if age_w > 0 { age_w + 1 } else { 0 };
-    let title = clip(&card_title(card), cw.saturating_sub(2 + lead + reserve));
-    rows.push(justify(
-        format!("{color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{title}{RESET}"),
-        2 + lead + text_w(&title),
-        &format!("{C_FAINT}{age_text}{RESET}"),
-        age_w,
-        cw,
-    ));
+    let head_w = 2 + app_w + 2;
+    let title_room = cw.saturating_sub(head_w + reserve);
 
-    // 2. Status line, the same words and glyphs as the web card foot. When the
-    // detail does not fit, the word and its detail wrap instead of losing the
-    // detail — the terminal pane is a quarter of a web card's width.
+    if title_room >= 8 {
+        let title_lines = wrap_cells(&card_title(card), title_room, cw.saturating_sub(head_w));
+        let first = title_lines.first().cloned().unwrap_or_default();
+        rows.push(justify(
+            format!("{row_style}{color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"),
+            2 + app_w + 2 + text_w(&first),
+            &format!("{C_FAINT}{age_text}{RESET}"),
+            age_w,
+            cw,
+        ));
+        for extra in title_lines.iter().skip(1) {
+            rows.push(format!("{}{BOLD}{extra}{RESET}", " ".repeat(head_w)));
+        }
+    } else {
+        // Too narrow for a title beside the name: name + age first, then the
+        // title on its own lines, indented under the name. The name itself
+        // wraps rather than reaching past the pane border.
+        let mut first = true;
+        for line in wrap_cells(app, cw.saturating_sub(2), cw.saturating_sub(2)) {
+            let lead = if first {
+                format!("{row_style}{color}▍{RESET} ")
+            } else {
+                "  ".to_string()
+            };
+            let lw = 2 + text_w(&line);
+            if first {
+                rows.push(justify(
+                    format!("{lead}{C_META}{line}{RESET}"),
+                    lw,
+                    &format!("{C_FAINT}{age_text}{RESET}"),
+                    age_w,
+                    cw,
+                ));
+            } else {
+                rows.push(format!("{lead}{C_META}{line}{RESET}"));
+            }
+            first = false;
+        }
+        for line in wrap_cells(&card_title(card), cw, cw) {
+            rows.push(format!("  {BOLD}{line}{RESET}"));
+        }
+    }
+
+    // 2. Status line, the same words and glyphs as the web card foot. The
+    // glyph is a live spinner for working cards, mirroring the web spinner.
     let (word, detail) = status_parts(card);
-    for line in wrap_status(status_glyph(card), &word, &detail, cw.saturating_sub(2)) {
+    let glyph = match card.lane.as_str() {
+        "working" => spinner,
+        other => status_glyph_of(other),
+    };
+    for line in wrap_status(glyph, &word, &detail, cw.saturating_sub(2)) {
         rows.push(pad_end(
             format!("  {color}{line}{RESET}"),
             2 + visible_w(&line),
@@ -237,18 +388,19 @@ fn card_rows(card: &Card, color: &str, cw: usize, now: u64) -> Vec<String> {
         ));
     }
 
-    // 4. Where (cwd).
+    // 4. Where (cwd), wrapped rather than clipped.
     let cwd = card
         .cwd
         .as_deref()
         .map(short_path)
         .unwrap_or_else(|| "（无工作目录）".into());
-    let cwd = clip(&cwd, cw.saturating_sub(2));
-    rows.push(pad_end(
-        format!("{C_META}  {cwd}{RESET}"),
-        2 + text_w(&cwd),
-        cw,
-    ));
+    for line in wrap_cells(&cwd, cw.saturating_sub(2), cw.saturating_sub(2)) {
+        rows.push(pad_end(
+            format!("{C_META}  {line}{RESET}"),
+            2 + text_w(&line),
+            cw,
+        ));
+    }
 
     // 5. Who (session · host), matching the web meta row order.
     let who = match (card.session.is_empty(), card.host_display.is_empty()) {
@@ -258,24 +410,27 @@ fn card_rows(card: &Card, color: &str, cw: usize, now: u64) -> Vec<String> {
         (true, true) => String::new(),
     };
     if !who.is_empty() {
-        let who = clip(&who, cw.saturating_sub(2));
-        rows.push(pad_end(
-            format!("{C_FAINT}  {who}{RESET}"),
-            2 + text_w(&who),
-            cw,
-        ));
+        for line in wrap_cells(&who, cw.saturating_sub(2), cw.saturating_sub(2)) {
+            rows.push(pad_end(
+                format!("{C_FAINT}  {line}{RESET}"),
+                2 + text_w(&line),
+                cw,
+            ));
+        }
     }
 
     rows
 }
 
-/// Narrow-terminal fallback: lanes stacked top to bottom, each card as a title
-/// row, a status row, an optional bar, and one cwd · who row.
+/// Narrow-terminal fallback: lanes stacked top to bottom with the same fields
+/// as the columnar board, wrapped instead of clipped.
 fn stacked_body(
-    by_lane: &std::collections::HashMap<&str, Vec<&Card>>,
+    by_lane: &HashMap<&str, Vec<&Card>>,
     width: usize,
     rows: usize,
     now: u64,
+    an: &Animated,
+    spinner: &str,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (id, name, color) in LANES {
@@ -293,39 +448,76 @@ fn stacked_body(
             }
             continue;
         }
+        let inner = width.saturating_sub(6).max(8);
         for (i, card) in cards.iter().enumerate() {
-            let (w, d) = status_parts(card);
-            let status_lines =
-                wrap_status(status_glyph(card), &w, &d, width.saturating_sub(6)).len();
-            let needed = status_lines + 2 + if card.progress.is_some() { 1 } else { 0 };
-            if out.len() + needed > rows {
-                if out.len() < rows {
-                    out.push(format!("{C_FAINT}    … 还有 {} 张{RESET}", cards.len() - i));
-                }
-                break;
-            }
-            // Title row: lane block, agent name, title, age at the far right.
+            let flash = an.flash_for(card) > 0;
+            let row_style = if flash {
+                REV.to_string()
+            } else {
+                String::new()
+            };
+
             let age = ago_at(card.updated_at.as_deref(), now);
             let age_w = text_w(&age);
-            let app = clip(card.app.as_str(), 10);
-            let app_w = text_w(&app);
-            let lead = 2 + app_w + 2;
-            let title = clip(
-                &card_title(card),
-                width.saturating_sub(4 + lead + if age_w > 0 { age_w + 1 } else { 0 }),
-            );
-            out.push(justify(
-                format!("    {color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{title}{RESET}"),
-                4 + lead + text_w(&title),
-                &format!("{C_FAINT}{age}{RESET}"),
-                age_w,
-                width,
-            ));
+            let app = card.app.as_str();
+            let app_w = text_w(app);
+            let head_w = 2 + app_w + 2;
+            let reserve = if age_w > 0 { age_w + 1 } else { 0 };
 
-            // Status rows: the lane's own words, wrapped rather than clipped.
+            let mut block: Vec<String> = Vec::new();
+            if inner >= head_w + reserve + 8 {
+                let title_lines = wrap_cells(
+                    &card_title(card),
+                    inner.saturating_sub(head_w + reserve),
+                    inner.saturating_sub(head_w),
+                );
+                let first = title_lines.first().cloned().unwrap_or_default();
+                block.push(justify(
+                    format!(
+                        "    {row_style}{color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"
+                    ),
+                    4 + head_w + text_w(&first),
+                    &format!("{C_FAINT}{age}{RESET}"),
+                    age_w,
+                    width,
+                ));
+                for extra in title_lines.iter().skip(1) {
+                    block.push(format!("{}{BOLD}{extra}{RESET}", " ".repeat(4 + head_w)));
+                }
+            } else {
+                let mut first = true;
+                for line in wrap_cells(app, inner.saturating_sub(2), inner.saturating_sub(2)) {
+                    let lead = if first {
+                        format!("    {row_style}{color}▍{RESET} ")
+                    } else {
+                        "      ".to_string()
+                    };
+                    let lw = 6 + text_w(&line);
+                    if first {
+                        block.push(justify(
+                            format!("{lead}{C_META}{line}{RESET}"),
+                            lw,
+                            &format!("{C_FAINT}{age}{RESET}"),
+                            age_w,
+                            width,
+                        ));
+                    } else {
+                        block.push(format!("{lead}{C_META}{line}{RESET}"));
+                    }
+                    first = false;
+                }
+                for line in wrap_cells(&card_title(card), inner, inner) {
+                    block.push(format!("      {BOLD}{line}{RESET}"));
+                }
+            }
+
             let (word, detail) = status_parts(card);
-            for line in wrap_status(status_glyph(card), &word, &detail, width.saturating_sub(6)) {
-                out.push(pad_end(
+            let glyph = match card.lane.as_str() {
+                "working" => spinner,
+                other => status_glyph_of(other),
+            };
+            for line in wrap_status(glyph, &word, &detail, inner) {
+                block.push(pad_end(
                     format!("      {color}{line}{RESET}"),
                     6 + visible_w(&line),
                     width,
@@ -334,33 +526,51 @@ fn stacked_body(
 
             if let Some(p) = card.progress {
                 let p = p.clamp(0, 100) as usize;
-                let bar_w = width.saturating_sub(6);
+                let bar_w = inner;
                 let filled = bar_w * p / 100;
-                out.push(format!(
+                block.push(format!(
                     "      {color}{}{RESET}{C_RULE}{}{RESET}",
                     "█".repeat(filled),
                     "░".repeat(bar_w - filled)
                 ));
             }
 
-            // Where + who on one quiet row.
             let cwd = card
                 .cwd
                 .as_deref()
                 .map(short_path)
                 .unwrap_or_else(|| "（无工作目录）".into());
-            let tail = match (card.session.is_empty(), card.host_display.is_empty()) {
-                (false, false) => format!("  {} · {}", card.session, card.host_display),
-                (false, true) => format!("  {}", card.session),
-                (true, false) => format!("  {}", card.host_display),
+            for line in wrap_cells(&cwd, inner, inner) {
+                block.push(pad_end(
+                    format!("{C_META}      {line}{RESET}"),
+                    6 + text_w(&line),
+                    width,
+                ));
+            }
+            let who = match (card.session.is_empty(), card.host_display.is_empty()) {
+                (false, false) => format!("{} · {}", card.session, card.host_display),
+                (false, true) => card.session.clone(),
+                (true, false) => card.host_display.clone(),
                 (true, true) => String::new(),
             };
-            let line = clip(&format!("{cwd}{tail}"), width.saturating_sub(6));
-            out.push(pad_end(
-                format!("{C_FAINT}      {line}{RESET}"),
-                6 + text_w(&line),
-                width,
-            ));
+            if !who.is_empty() {
+                for line in wrap_cells(&who, inner, inner) {
+                    block.push(pad_end(
+                        format!("{C_FAINT}      {line}{RESET}"),
+                        6 + text_w(&line),
+                        width,
+                    ));
+                }
+            }
+
+            if out.len() + block.len() > rows {
+                if out.len() < rows {
+                    out.push(format!("{C_FAINT}    … 还有 {} 张{RESET}", cards.len() - i));
+                }
+                out.truncate(rows);
+                return out;
+            }
+            out.extend(block);
         }
         if out.len() < rows {
             out.push(String::new());
@@ -394,10 +604,9 @@ fn visible_w(styled: &str) -> usize {
     w
 }
 
-/// The one-line status wording for a card, matching the web board: percent
-/// before message, and the same words per lane.
-fn status_glyph(card: &Card) -> &'static str {
-    match card.lane.as_str() {
+/// The status glyph per lane, matching the web board.
+fn status_glyph_of(lane: &str) -> &'static str {
+    match lane {
         "working" => "●",
         "needs" => "?",
         "failed" => "!",
@@ -429,7 +638,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// `...Z`) to epoch milliseconds. Kept in-house to avoid a date dependency.
 fn parse_iso_ms(s: &str) -> Option<u64> {
     let s = s.trim();
-    let tpos = s.find(|c| c == 'T' || c == 't' || c == ' ')?;
+    let tpos = s.find(['T', 't', ' '])?;
     let (date, rest) = s.split_at(tpos);
     let rest = &rest[1..];
 
@@ -440,9 +649,9 @@ fn parse_iso_ms(s: &str) -> Option<u64> {
 
     let mut offset: i64 = 0;
     let mut time_part = rest;
-    if let Some(i) = rest.find(|c| c == 'Z' || c == 'z') {
+    if let Some(i) = rest.find(['Z', 'z']) {
         time_part = &rest[..i];
-    } else if let Some(i) = rest.find(|c| c == '+' || c == '-') {
+    } else if let Some(i) = rest.find(['+', '-']) {
         let (t, off) = rest.split_at(i);
         time_part = t;
         let sign = if off.starts_with('-') { -1 } else { 1 };
@@ -532,9 +741,9 @@ fn local_offset_secs(_epoch: i64) -> i64 {
 
 /// Human label for the scan interval, same wording as the web `refreshLabel`.
 fn refresh_label(ms: u64) -> String {
-    if ms % 60_000 == 0 {
+    if ms.is_multiple_of(60_000) {
         format!("{}m", ms / 60_000)
-    } else if ms % 1000 == 0 {
+    } else if ms.is_multiple_of(1000) {
         format!("{}s", ms / 1000)
     } else if ms < 1000 {
         format!("{ms}ms")
@@ -556,7 +765,7 @@ fn pad_end(styled: String, vis: usize, width: usize) -> String {
 /// One full row of `width` cells: a left block, then a right-aligned block,
 /// or just the left block when both do not fit.
 fn justify(left: String, left_w: usize, right: &str, right_w: usize, width: usize) -> String {
-    if left_w + right_w + 1 <= width {
+    if left_w + right_w < width {
         format!("{left}{}{right}", " ".repeat(width - left_w - right_w))
     } else {
         pad_end(left, left_w, width)
@@ -566,22 +775,41 @@ fn justify(left: String, left_w: usize, right: &str, right_w: usize, width: usiz
 // ── renderer ──────────────────────────────────────────────────────────────
 
 /// Draw the whole board for a terminal of `width` × `height` cells. The result
-/// is plain lines joined with `\n`; each line fits within `width`.
+/// is plain lines joined with `\n`; each line fits within `width`. Nothing is
+/// truncated to make a line fit: long titles, statuses and paths wrap, and the
+/// chrome (title, footer) takes as many lines as it needs, never clipped.
 pub fn render(state: &BoardState, width: usize, height: usize) -> String {
+    render_frame(state, width, height, &mut Animated::default())
+}
+
+/// Like [`render`], but keeps animation state across frames so newly seen cards
+/// flash once, cards that change lane flash once, and the spinner ticks.
+pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut Animated) -> String {
     let width = width.max(40);
     let height = height.max(8);
     let now = now_ms();
-    let mut out: Vec<String> = Vec::new();
+    an.observe(&state.cards);
+    let spinner = an.spinner();
 
-    // ── title line ────────────────────────────────────────────────────────
-    out.push(title_line(state, width, now));
+    // ── chrome: title and footer wrap to as many lines as they need ───────
+    let title = title_lines(state, width, now);
+    let footer = footer_lines(state, width, now);
+    let mut out: Vec<String> = title;
 
     // ── host errors and banner ────────────────────────────────────────────
     let mut strips: Vec<String> = Vec::new();
     for h in state.hosts.iter().filter(|h| !h.ok) {
-        let err = h.error.as_deref().unwrap_or("").lines().next().unwrap_or("");
+        let err = h
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .lines()
+            .next()
+            .unwrap_or("");
         let text = format!("  ⚠ {} 采集失败：{}", h.display, err);
-        strips.push(format!("{C_FAILED}{}{RESET}", clip(&text, width)));
+        for line in wrap_cells(&text, width, width) {
+            strips.push(format!("{C_FAILED}{line}{RESET}"));
+        }
     }
     if state.cards.is_empty() && state.generated_at > 0 {
         let msg = if state.hosts.iter().any(|h| !h.ok) {
@@ -589,21 +817,23 @@ pub fn render(state: &BoardState, width: usize, height: usize) -> String {
         } else {
             "  还没有检测到正在运行的 agent（rex-cli 会话里没有 OSC 7501 报告，也没有匹配的 agent 进程）。"
         };
-        strips.push(format!("{C_META}{}{RESET}", clip(msg, width)));
+        for line in wrap_cells(msg, width, width) {
+            strips.push(format!("{C_META}{line}{RESET}"));
+        }
     }
-    let strip_rows = strips.len();
     for s in strips {
         out.push(s);
     }
 
-    // Reserve the title, the bottom rule and the footer for chrome.
-    let body_rows = height.saturating_sub(2 + strip_rows + 2);
+    // Reserve the chrome and the gap above the footer for the board.
+    let chrome = out.len() + footer.len() + 1;
+    let body_rows = height.saturating_sub(chrome).max(3);
 
     if state.generated_at == 0 {
         out.push(String::new());
         out.push(format!("{C_META}  连接 rex-board…{RESET}"));
     } else {
-        let mut by_lane: std::collections::HashMap<&str, Vec<&Card>> = Default::default();
+        let mut by_lane: HashMap<&str, Vec<&Card>> = Default::default();
         for c in &state.cards {
             by_lane.entry(c.lane.as_str()).or_default().push(c);
         }
@@ -618,17 +848,36 @@ pub fn render(state: &BoardState, width: usize, height: usize) -> String {
             }
         }
 
+        // Either all five lanes fit side by side, or the board stacks them.
+        // Dropping a lane to make room would hide cards, and the whole point
+        // is that nothing is ever cut off.
+        const MIN_PANE: usize = 22;
+        const MIN_INNER: usize = 16;
         let gap = 1usize;
-        let col_w = width.saturating_sub(gap * 4) / 5;
-        // Five panes only pay off once a pane is wide enough to hold an app
-        // name and a title; below that the stacked layout reads better.
-        if col_w >= 24 && body_rows >= 6 {
-            // Columnar board: five lane panes, mirrored from the web layout.
-            let cw = col_w - 4; // inner width, minus borders and padding
+        let panes = LANES.len();
+        let fit = (width + gap) / (MIN_PANE + gap);
+
+        if fit >= panes && body_rows >= 6 {
+            let lane_w = (width - gap * (panes - 1)) / panes;
+            // Distribute the remainder so the right edge lands on `width`.
+            let mut widths = vec![lane_w; panes];
+            let mut left = width - (lane_w * panes + gap * (panes - 1));
+            let mut i = 0;
+            while left > 0 && i < panes {
+                widths[i] += 1;
+                left -= 1;
+                i += 1;
+            }
             let mut columns: Vec<Vec<String>> = Vec::new();
-            for (id, name, color) in LANES {
+            for (idx, (id, name, color)) in LANES.iter().enumerate().take(panes) {
                 let cards = by_lane.get(id).cloned().unwrap_or_default();
-                columns.push(lane_column(id, name, color, &cards, cw, col_w, body_rows, now));
+                let col_w = widths[idx];
+                let cw = col_w
+                    .saturating_sub(4)
+                    .max(MIN_INNER.min(col_w.saturating_sub(2)));
+                columns.push(lane_column(
+                    id, name, color, &cards, cw, col_w, body_rows, now, an, spinner,
+                ));
             }
             for row in 0..body_rows {
                 let mut line = String::new();
@@ -642,17 +891,27 @@ pub fn render(state: &BoardState, width: usize, height: usize) -> String {
             }
         } else {
             // Narrow terminal: one lane per block, compact card lines.
-            for r in stacked_body(&by_lane, width, body_rows, now) {
+            for r in stacked_body(&by_lane, width, body_rows, now, an, spinner) {
                 out.push(r);
             }
         }
     }
 
     // ── footer ────────────────────────────────────────────────────────────
-    while out.len() < height.saturating_sub(1) {
+    // One blank row separates the board from the footer; the last line is the
+    // last footer line, so the frame is always exactly `height` rows.
+    let blank = if out.len() + footer.len() < height {
+        1
+    } else {
+        0
+    };
+    while out.len() + footer.len() + blank < height {
         out.push(String::new());
     }
-    out.push(footer_line(state, width, now));
+    out.extend(footer);
+    while out.len() < height {
+        out.push(String::new());
+    }
     out.truncate(height);
     out.into_iter()
         // Padding keeps pane borders straight; outside panes it is just waste,
@@ -677,10 +936,14 @@ fn age_label(at: u64, now: u64) -> String {
     }
 }
 
-fn title_line(state: &BoardState, width: usize, now: u64) -> String {
+/// The title block: brand, then per-host card counts, then the right-hand
+/// summary. Wraps onto extra lines when the terminal is narrow instead of
+/// cutting the summary off.
+fn title_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     let brand = "Agent Board";
+    let brand_plain = format!("▍ {brand}");
     let brand_styled = format!("  {C_FAINT}▍{RESET} {BOLD}{brand}{RESET}");
-    let brand_w = 2 + 1 + 1 + text_w(brand);
+    let brand_w = 2 + text_w(&brand_plain);
 
     let mut host_bits: Vec<String> = Vec::new();
     for h in &state.hosts {
@@ -690,52 +953,73 @@ fn title_line(state: &BoardState, width: usize, now: u64) -> String {
             host_bits.push(format!("{} 采集失败", h.display));
         }
     }
-    let hosts = clip(&host_bits.join(" · "), 40);
-    let hosts_styled = format!("{C_META}{hosts}{RESET}");
+    let hosts = host_bits.join(" · ");
+
+    let live = if state.generated_at > 0 {
+        "实时"
+    } else {
+        "连接中"
+    };
+    let right = format!(
+        "{} 张卡片 · 每 {} 扫描 · {} · 更新于 {}",
+        state.cards.len(),
+        refresh_label(state.refresh_ms),
+        live,
+        age_label(state.generated_at, now)
+    );
+    let right_w = text_w(&right);
     let hosts_w = text_w(&hosts);
 
-    let live = if state.generated_at > 0 { "实时" } else { "连接中" };
-    let right = clip(
-        &format!(
-            "{} 张卡片 · 每 {} 扫描 · {} · 更新于 {}",
-            state.cards.len(),
-            refresh_label(state.refresh_ms),
-            live,
-            age_label(state.generated_at, now)
-        ),
-        48,
-    );
-
-    if brand_w + 2 + hosts_w + 2 + text_w(&right) <= width {
-        let left = format!("{brand_styled}  {hosts_styled}");
-        let left_w = brand_w + 2 + hosts_w;
-        justify(
+    // Roomy terminal: brand + hosts on the left, summary on the right.
+    if brand_w + 2 + hosts_w + 2 + right_w <= width {
+        let left = if hosts.is_empty() {
+            brand_styled
+        } else {
+            format!("{brand_styled}  {C_META}{hosts}{RESET}")
+        };
+        let left_w = if hosts.is_empty() {
+            brand_w
+        } else {
+            brand_w + 2 + hosts_w
+        };
+        return vec![justify(
             left,
             left_w,
             &format!("{C_META}{right}{RESET}"),
-            text_w(&right),
+            right_w,
             width,
-        )
-    } else if brand_w + 2 + hosts_w <= width {
-        let left = format!("{brand_styled}  {hosts_styled}");
-        pad_end(left, brand_w + 2 + hosts_w, width)
-    } else {
-        pad_end(brand_styled, brand_w, width)
+        )];
     }
+
+    // Narrow: brand line, hosts wrapped under it, summary wrapped below.
+    let mut out = vec![brand_styled];
+    if !hosts.is_empty() {
+        for line in wrap_cells(&hosts, width.saturating_sub(4), width.saturating_sub(4)) {
+            out.push(format!("{C_META}    {line}{RESET}"));
+        }
+    }
+    for line in wrap_cells(&right, width.saturating_sub(4), width.saturating_sub(4)) {
+        out.push(format!("{C_FAINT}    {line}{RESET}"));
+    }
+    out
 }
 
-fn footer_line(state: &BoardState, width: usize, now: u64) -> String {
+/// The footer: one wrapped paragraph, never clipped.
+fn footer_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     let ok = state.hosts.iter().filter(|h| h.ok).count();
     let total = state.hosts.len();
     let age = age_label(state.generated_at, now);
     let text = format!(
-        "  数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送 · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · Ctrl-C 退出",
+        "数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送 · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · Ctrl-C 退出",
         ok,
         total,
         refresh_label(state.refresh_ms),
         age
     );
-    format!("{C_FAINT}{}{RESET}", clip(&text, width))
+    wrap_cells(&text, width.saturating_sub(2), width.saturating_sub(2))
+        .into_iter()
+        .map(|l| format!("{C_FAINT}  {l}{RESET}"))
+        .collect()
 }
 
 /// One lane pane, drawn as a full-height column of `col_w` cells with hairline
@@ -750,6 +1034,8 @@ fn lane_column(
     col_w: usize,
     body_rows: usize,
     now: u64,
+    an: &Animated,
+    spinner: &str,
 ) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
     let border = |s: &str| format!("{C_RULE}{s}{RESET}");
@@ -775,7 +1061,7 @@ fn lane_column(
         content.push(format!("{C_FAINT}空{RESET}"));
     } else {
         for (i, card) in cards.iter().enumerate() {
-            let card_lines = card_rows(card, color, cw, now);
+            let card_lines = card_rows(card, color, cw, now, an, spinner);
             let sep = if i + 1 < cards.len() { 1 } else { 0 };
             if content.len() + card_lines.len() + sep > content_rows {
                 while content.len() + 1 < content_rows {
@@ -843,19 +1129,27 @@ pub fn term_size() -> (usize, usize) {
     let _ = TIOCGWINSZ;
 
     let env = |k: &str| -> Option<usize> {
-        std::env::var(k).ok()?.trim().parse::<usize>().ok().filter(|n| *n > 0)
+        std::env::var(k)
+            .ok()?
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
     };
-    (
-        env("COLUMNS").unwrap_or(100),
-        env("LINES").unwrap_or(30),
-    )
+    (env("COLUMNS").unwrap_or(100), env("LINES").unwrap_or(30))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{BoardState, Card, HostStatus};
 
-    fn card(lane: &str, app: &str, title: Option<&str>, msg: Option<&str>, prog: Option<i64>) -> Card {
+    fn card(
+        lane: &str,
+        app: &str,
+        title: Option<&str>,
+        msg: Option<&str>,
+        prog: Option<i64>,
+    ) -> Card {
         Card {
             host: "local".into(),
             host_display: "本机".into(),
@@ -870,7 +1164,11 @@ mod tests {
             proc_name: None,
             state: Some("working".into()),
             lane: lane.into(),
-            kind: if lane == "needs" { Some("permission".into()) } else { None },
+            kind: if lane == "needs" {
+                Some("permission".into())
+            } else {
+                None
+            },
             msg: msg.map(|s| s.into()),
             title: title.map(|s| s.into()),
             progress: prog,
@@ -907,9 +1205,21 @@ mod tests {
                 },
             ],
             cards: vec![
-                card("working", "pi", Some("refactor the collector"), Some("reading collector.rs"), Some(42)),
+                card(
+                    "working",
+                    "pi",
+                    Some("refactor the collector"),
+                    Some("reading collector.rs"),
+                    Some(42),
+                ),
                 card("working", "claude-code", None, None, None),
-                card("needs", "codex", Some("may I delete this branch?"), None, None),
+                card(
+                    "needs",
+                    "codex",
+                    Some("may I delete this branch?"),
+                    None,
+                    None,
+                ),
                 card("failed", "pi", Some("build"), Some("exit code 101"), None),
                 card("done", "opencode", None, Some("all tests green"), None),
                 card("unknown", "some-long-agent-name", None, None, None),
@@ -990,7 +1300,10 @@ mod tests {
         assert!(frame.contains('█'));
         // A roomy terminal shows the whole status without clipping.
         let wide = plain(&render(&state(), 280, 40)).join("\n");
-        assert!(wide.contains("Working · 42% · reading collector.rs"), "{wide}");
+        assert!(
+            wide.contains("Working · 42% · reading collector.rs"),
+            "{wide}"
+        );
     }
 
     #[test]
@@ -1001,7 +1314,13 @@ mod tests {
         assert_eq!(off % 1000, 290);
         // 11:36 +08:00 is 03:36 UTC; 04:00:40Z is 24m31s later.
         assert_eq!((utc - off) / 1000, 24 * 60 + 30);
-        assert_eq!(ago_at(Some("2026-12-18T04:00:40Z"), utc + 20 * 1000), "20s ago");
-        assert_eq!(ago_at(Some("2026-12-18T04:00:40Z"), utc + 90 * 1000), "2m ago");
+        assert_eq!(
+            ago_at(Some("2026-12-18T04:00:40Z"), utc + 20 * 1000),
+            "20s ago"
+        );
+        assert_eq!(
+            ago_at(Some("2026-12-18T04:00:40Z"), utc + 90 * 1000),
+            "2m ago"
+        );
     }
 }

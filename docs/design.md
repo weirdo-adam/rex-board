@@ -146,33 +146,58 @@ lane panes side by side, the same card field order, the same words.
 
 ```
   ▍ Agent Board  本机 1 · remote-vm 4                 5 张卡片 · 每 15s 扫描 · 实时 · 更新于 刚刚
-╭─────────────────────────────────╮ ╭───────────────╮ ...
-│ ● Working                     4 │ │ ● Needs you 0 │
-├─────────────────────────────────┤ ├───────────────┤
-│ ▍ pi  quick-terminal    39m ago │ │ 空            │
-│   ● Working · 42% · running     │ │               │
-│   ██████████████░░░░░░░░░░░░░░  │ │               │
-│   ~/Developer/github            │ │               │
-│   quick-terminal · 本机         │ │               │
+╭─────────────────────────╮ ╭─────────────────────────╮ ...
+│ ● Working             5 │ │ ● Needs you           0 │
+├─────────────────────────┤ ├─────────────────────────┤
+│ ▍ pi  quick-terminal    │ │ 空                      │
+│       (wraps, never …)  │ │                         │
+│   ⠇ Working             │ │                         │
+│   ██████████░░░░░░░░░░  │ │                         │
+│   ~/Developer/github    │ │                         │
+│   quick-terminal · 本机 │ │                         │
 ```
 
-- Five lane panes, drawn with box-drawing hairlines (no fill, no shadow), one
-  cell gap between panes — the terminal twin of the web's 14px `--pane`.
-- Lane head: coloured dot + name, count right-aligned.
-- Card: agent name leading the title row (the terminal stand-in for the avatar),
-  age right-aligned on that row, status word + detail on its own row (wrapped,
-  not clipped, when the pane is narrow), the progress bar only when the agent
-  reported a percentage, then `cwd` and `session · host`.
+- **Nothing is ever clipped.** Titles, statuses, cwds, session · host, the
+  title line and the footer all wrap onto as many lines as they need; the
+  ellipsis only ever marks real overflow of *cards* (`… 还有 N 张`). A pane
+  whose text cannot fit vertically stops at a card boundary rather than
+  cutting one in half.
+- The board is either five lane panes side by side (when a pane can be at
+  least 22 cells wide) or lanes stacked top to bottom. It never drops a lane to
+  make room — that would hide cards.
+- Lane pane: box-drawing hairlines (no fill, no shadow), one-cell gap, head
+  with a coloured dot, name and right-aligned count — the terminal twin of the
+  web's 14px `--pane`.
+- Card: agent name leading the title row (the terminal stand-in for the
+  avatar), age right-aligned, status word + detail on their own wrapped rows,
+  the progress bar only when the agent reported a percentage, then `cwd` and
+  `session · host`.
 - Colors are the 256-colour twins of the web tokens: 111 working, 185 needs
   (amber), 203 failed, 78 done, 245 unknown; neutrals 240/242/245 for the
   border and meta ladder.
-- Below ~120 columns the five-pane grid stops paying off, so the panel falls
-  back to lanes stacked top to bottom with the same fields.
-- CJK is measured as two cells everywhere; `…` marks truncation. Every line is
-  clipped to the terminal width and the frame is exactly `height` lines: one
-  title row, the board, one blank row, one source line.
+- Relative times use the web `relTime` wording (`刚刚`, `12s ago`, `3m ago`,
+  `1h ago`, wall-clock `HH:MM` past a day) so the two views never disagree
+  about how stale a card is.
+- Fits `height` lines exactly: title, host-error strips, board, one blank row,
+  footer. CJK is measured as two cells everywhere; every line is clipped to the
+  terminal width by construction (it wraps instead of overflowing).
 - Uses the alternate screen so terminal history is untouched, and restores the
   cursor and screen on every exit path.
-- Relative times are worded identically to the web `relTime` (`刚刚`, `12s ago`,
-  `3m ago`, `1h ago`, wall-clock `HH:MM` past a day) so the two views never
-  disagree about how stale a card is.
+
+### Panel motion
+
+The terminal has no CSS, so the panel animates with the two things a terminal
+can do without inventing colour or data — a glyph and reverse video:
+
+- **Spinner** — a working card's glyph is a ten-frame braille spinner (`⠋⠙⠹…`)
+  ticking on a 110ms frame clock. This is the terminal twin of the web card's
+  spinner and the only *looping* motion, exactly like the web: live state is
+  carried by the spinner and the status word, never by a breathing border.
+- **Enter flash** — a card seen for the first time flashes in reverse video for
+  four frames (~440ms), the twin of the web `cardRise`. The very first frame
+  never flashes, so opening the panel does not strobe the whole board.
+- **Lane-change flash** — a card whose lane or state changed flashes in reverse
+  video for three frames, the twin of the web `laneFlash`.
+- Everything else is static, and a frame is only repainted when its text
+  actually changed, so an idle board sends no bytes to the terminal.
+

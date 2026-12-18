@@ -75,27 +75,30 @@ only ever wants the newest state.
 
 ## Terminal panel (`src/panel.rs`)
 
-Pure function: `render(&BoardState, width, height) -> String`, no I/O, no
-dependencies. It mirrors the web board rather than inventing a second layout:
+Pure functions, no I/O, no dependencies:
 
-- measures CJK/emoji as two columns (`char_w`/`text_w`), clips with `…`, and
-  strips ANSI when measuring so escape sequences never count as cells;
-- five lane panes side by side (box-drawing hairlines, one-cell gap) once a pane
-  is at least 24 cells wide and the terminal has room; below that, lanes stack
-  top to bottom with the same fields;
-- one card is a title row (agent name + title + age), a wrapped status row, an
-  optional progress bar (only when the agent reported a number), `cwd`, and
-  `session · host` — the web card's order;
-- parses Rex's ISO-8601 `updated_at` in-house (`parse_iso_ms`) so the age wording
-  matches the web `relTime`;
-- emits exactly `height` lines: title, host-error strips, the board, a blank
-  row, the footer; overflow is marked `… 还有 N 张`;
-- unit tests cover line widths across an 11×6 size matrix, field presence, and
-  timestamp parsing.
+- `render(&BoardState, width, height)` draws one frame with a fresh animation
+  state; `render_frame(..., &mut Animated)` carries animation across frames.
+- **Nothing is clipped.** Text wraps by cell width (`wrap_cells`), preferring
+  space/`·`/`/`/`-` boundaries; the title line and footer wrap too. The board is
+  five lane panes side by side when a pane can be ≥22 cells, otherwise lanes
+  stacked top to bottom — it never drops a lane to make room, so no card is
+  hidden by the layout itself.
+- One card keeps the web card's field order: agent name + title + age, wrapped
+  status (`wrap_status` hangs continuation lines under the word), the progress
+  bar only when the agent reported a number, then `cwd` and `session · host`.
+- `Animated` keys animation on the card's `block_id` plus lane/state: brand-new
+  cards flash once, cards that changed lane flash once, and a braille spinner
+  ticks per frame. Flashes are reverse video (`\x1b[7m`) — no new colours.
+- `parse_iso_ms` parses Rex's ISO-8601 `updated_at` in-house so the age wording
+  matches the web `relTime`.
+- Emits exactly `height` lines. Tests cover an 11×6 size matrix (line widths and
+  row counts), field presence and timestamp parsing.
 
 `main.rs` drives it: alternate screen on, cursor hidden, `SIGWINCH` re-measures,
-`SIGINT`/`SIGTERM` exit, and a `ScreenGuard` restores the terminal on every exit
-path including panics.
+`SIGINT`/`SIGTERM` exit, a 110ms animation tick that repaints without re-fetching
+state, `/api/state` polled on the refresh interval's beat, and a `ScreenGuard`
+that restores the terminal on every exit path including panics.
 
 ## Actions and install (`src/rex_board.lua`, `main.rs`)
 
@@ -117,8 +120,12 @@ The actions call the binary rather than reimplementing collection:
 - `board_tab` — `ensure`, then `rex.session.new_window` running
   `rex-board panel` in a shell-less block (no prompt, no shell startup files),
   with `exit.on_completion = false` so Ctrl-C leaves the tab readable;
-- `board_url` — `ensure`, return the URL;
-- `board_refresh` — `rex-board refresh [value]`.
+- `board_url` — `ensure`, copy the URL to the clipboard (`pbcopy`/`wl-copy`/
+  `xclip`/`xsel`, first that works) and show it in a one-item `rex.ui.pick`;
+- `board_refresh` — `rex-board refresh [value]`. With no `value` from the
+  palette or a key, it first reads the current interval and prompts with
+  `rex.ui.input`, then confirms the applied value with `rex.ui.pick`. From the
+  CLI an empty argument just reports the current interval, as before.
 
 ## Frontend (`src/web/index.html`)
 

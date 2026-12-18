@@ -1,7 +1,7 @@
 //! Data shapes shared by the collector, the HTTP API and the browser.
 
-use serde::{Deserialize, Deserializer, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Lua's empty table encodes as `{}` rather than `[]`, so every array from the
 /// snapshot script tolerates an empty object (and null) as an empty list.
@@ -172,20 +172,8 @@ pub fn parse_refresh_ms(raw: &str) -> Option<u64> {
 
 /// Agents we recognise by process `argv0` when they report no OSC 7501 status.
 const DEFAULT_AGENTS: &[&str] = &[
-    "pi",
-    "claude",
-    "codex",
-    "opencode",
-    "gemini",
-    "agy",
-    "copilot",
-    "crush",
-    "cursor",
-    "amp",
-    "aider",
-    "droid",
-    "qwen",
-    "goose",
+    "pi", "claude", "codex", "opencode", "gemini", "agy", "copilot", "crush", "cursor", "amp",
+    "aider", "droid", "qwen", "goose",
 ];
 
 pub struct AgentMatcher {
@@ -211,7 +199,7 @@ impl AgentMatcher {
         if lower.is_empty() {
             return false;
         }
-        if self.names.iter().any(|n| *n == lower) {
+        if self.names.contains(&lower) {
             return true;
         }
         lower
@@ -275,7 +263,11 @@ pub fn card_from_block(
     // Two-level detection: the reported program name first, then argv0.
     let reported_app = rep
         .and_then(|r| r.effective_app.clone().or_else(|| r.app.clone()))
-        .or_else(|| records.iter().find_map(|r| r.effective_app.clone().or_else(|| r.app.clone())));
+        .or_else(|| {
+            records
+                .iter()
+                .find_map(|r| r.effective_app.clone().or_else(|| r.app.clone()))
+        });
     let argv0 = raw.argv0.clone();
     let proc_name = raw.name.clone();
 
@@ -326,7 +318,12 @@ pub fn sort_cards(cards: &mut [Card]) {
         let la = LANES.iter().position(|l| *l == a.lane).unwrap_or(99);
         let lb = LANES.iter().position(|l| *l == b.lane).unwrap_or(99);
         la.cmp(&lb)
-            .then_with(|| b.updated_at.as_deref().unwrap_or("").cmp(a.updated_at.as_deref().unwrap_or("")))
+            .then_with(|| {
+                b.updated_at
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(a.updated_at.as_deref().unwrap_or(""))
+            })
             .then_with(|| a.session.cmp(&b.session))
     });
 }

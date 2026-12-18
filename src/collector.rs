@@ -63,8 +63,10 @@ fn bundle_candidates() -> Vec<std::path::PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         let home = std::path::PathBuf::from(home);
         out.push(
-            home.join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current")
-                .join("Rex Server.app/Contents/MacOS/rex"),
+            home.join(
+                "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current",
+            )
+            .join("Rex Server.app/Contents/MacOS/rex"),
         );
         out.push(
             home.join("Library/Application Support/com.superlogical.rex/RexServer")
@@ -187,8 +189,10 @@ impl Collector {
             })
             .collect();
         let refresh_ms = clamp_refresh_ms(refresh_ms);
-        let mut initial = BoardState::default();
-        initial.refresh_ms = refresh_ms;
+        let initial = BoardState {
+            refresh_ms,
+            ..Default::default()
+        };
         Arc::new(Self {
             hosts,
             matcher: Arc::new(AgentMatcher::new(extra_agents)),
@@ -211,8 +215,7 @@ impl Collector {
     /// push the new value to connected clients.
     pub fn set_refresh_ms(&self, ms: u64) -> u64 {
         let ms = clamp_refresh_ms(ms);
-        self.poll_ms
-            .store(ms, std::sync::atomic::Ordering::Relaxed);
+        self.poll_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
         self.state.write().unwrap().refresh_ms = ms;
         self.republish();
         ms
@@ -285,7 +288,12 @@ impl Collector {
                     }
                 }
                 Err(err) => {
-                    eprintln!("[scan {}] failed in {}ms: {}", display_host(&host), latency, err);
+                    eprintln!(
+                        "[scan {}] failed in {}ms: {}",
+                        display_host(&host),
+                        latency,
+                        err
+                    );
                     let mut w = rt.write().unwrap();
                     w.ok = false;
                     w.error = Some(err);
