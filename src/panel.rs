@@ -914,11 +914,15 @@ pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut An
     }
     out.truncate(height);
     out.into_iter()
-        // Padding keeps pane borders straight; outside panes it is just waste,
-        // and `\x1b[K` clears the rest of the row anyway.
-        .map(|l| format!("{}{RESET}\x1b[K", l.trim_end_matches(' ')))
+        // Clear *before* writing, never after: a line that exactly fills the
+        // terminal leaves the cursor pending-wrap on its last cell, so an
+        // erase-to-end-of-line issued afterwards eats that last cell — which
+        // is how the right pane border used to go missing. `\r\n` starts every
+        // row at column 0 whatever the wrap state, and the frame ends without
+        // an erase-to-end-of-display for the same reason.
+        .map(|l| format!("\x1b[K{}{RESET}", l.trim_end_matches(' ')))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\r\n")
 }
 
 /// Age of an epoch-millisecond stamp, for the chrome lines.
@@ -1229,6 +1233,7 @@ mod tests {
 
     fn plain(s: &str) -> Vec<String> {
         s.split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
             .map(|l| {
                 let mut out = String::new();
                 let mut it = l.chars().peekable();
@@ -1268,6 +1273,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A line that fills the terminal leaves the cursor pending-wrap on the
+    /// last cell, so an erase-to-end-of-line issued *after* the text eats that
+    /// cell — the right pane border used to vanish in real terminals because of
+    /// exactly that. Every row must clear first and then print, never the
+    /// reverse, and the frame must not end with an erase.
+    #[test]
+    fn clears_before_writing_not_after() {
+        let frame = render(&state(), 149, 53);
+        for (i, line) in frame.split("\r\n").enumerate() {
+            assert!(
+                line.starts_with("\x1b[K"),
+                "row {i} must clear before writing: {line:?}"
+            );
+            assert_eq!(
+                line.matches("\x1b[K").count(),
+                1,
+                "row {i} clears more than once: {line:?}"
+            );
+            assert!(
+                !line.ends_with("\x1b[K") && !line.ends_with("\x1b[J"),
+                "row {i} must not clear after writing: {line:?}"
+            );
+        }
+        // Full-width rows keep their last cell, border or not.
+        let plain = plain(&frame);
+        let widest = plain.iter().map(|l| text_w(l)).max().unwrap_or(0);
+        assert_eq!(widest, 149, "{plain:#?}");
+        assert!(
+            plain.iter().any(|l| l.ends_with('╮')),
+            "the right pane border must survive: {plain:#?}"
+        );
     }
 
     #[test]

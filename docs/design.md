@@ -183,6 +183,16 @@ lane panes side by side, the same card field order, the same words.
   terminal width by construction (it wraps instead of overflowing).
 - Uses the alternate screen so terminal history is untouched, and restores the
   cursor and screen on every exit path.
+- Each row clears itself *before* it prints and never after: a row that exactly
+  fills the terminal leaves the cursor pending-wrap on its last cell, and
+  erasing to end-of-line from there deletes that cell — the right pane border
+  would go missing. Rows end with `\r\n` so the next row starts at column 0
+  whatever the wrap state.
+- The terminal is re-measured on every animation tick, not only on `SIGWINCH`:
+  Rex sets a new pane's pty size from the client after the program starts, so a
+  panel opened from the palette can begin at the fallback width and would
+  otherwise draw five panes into a narrow pane. A changed shape wipes the
+  screen and repaints.
 
 ### Panel motion
 

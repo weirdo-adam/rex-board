@@ -707,6 +707,17 @@ async fn cmd_panel(args: &[String]) -> i32 {
     }
 }
 
+/// Re-measure the terminal; when the shape changed, wipe the screen and force
+/// the next frame to repaint so no stale columns or rows survive a resize.
+fn resize(size: &mut (usize, usize), last_frame: &mut String) {
+    let now = panel::term_size();
+    if now != *size {
+        *size = now;
+        print!("\x1b[2J");
+        last_frame.clear();
+    }
+}
+
 async fn run_panel_loop(port: u16) -> i32 {
     use tokio::signal::unix::{signal, SignalKind};
 
@@ -755,7 +766,7 @@ async fn run_panel_loop(port: u16) -> i32 {
                     None => std::future::pending::<()>().await,
                 }
             } => {
-                size = panel::term_size();
+                resize(&mut size, &mut last_frame);
             }
             _ = tokio::time::sleep_until(next_poll) => {
                 if let Some(st) = fetch_state(port).await {
@@ -769,6 +780,11 @@ async fn run_panel_loop(port: u16) -> i32 {
             }
             _ = tokio::time::sleep_until(next_tick) => {
                 next_tick = tokio::time::Instant::now() + Duration::from_millis(TICK_MS);
+                // Rex resizes a new pane's pty without always raising SIGWINCH
+                // (the size is set by the client after the program starts), so
+                // re-measure on the tick as well. `resize` only clears when the
+                // numbers actually changed.
+                resize(&mut size, &mut last_frame);
             }
         }
 
@@ -778,10 +794,10 @@ async fn run_panel_loop(port: u16) -> i32 {
         let (w, h) = size;
         let frame = match &last {
             Some(st) => panel::render_frame(st, w, h, &mut anim),
-            None => format!("\x1b[2J\x1b[H  Connecting to rex-board on port {port}…"),
+            None => format!("  Connecting to rex-board on port {port}…"),
         };
         if frame != last_frame {
-            print!("\x1b[H{frame}\x1b[0m\x1b[J");
+            print!("\x1b[H{frame}\x1b[0m");
             let _ = std::io::stdout().flush();
             last_frame = frame;
         }
