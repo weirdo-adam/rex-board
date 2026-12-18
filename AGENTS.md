@@ -62,12 +62,31 @@ a rebuild. It has no dependencies and no build step — keep it that way.
   foreign `Host` headers (DNS rebinding) on every `/api/*` route, and
   `origin_is_local()` rejects a cross-origin `Origin` on the write routes. Do not
   add a bind address flag.
-- **Focusing another host goes through the CLI.** A config-loaded action has no
-  `rex.server(label)` handle for a host the request did not list, so `board_focus`
-  shells out to `rex-board focus --host H ...`, which runs `rex -S H do` and
-  attaches the session before `session.focus_block` (without the attach the
-  server answers 409). Do not call `session.focus_block` straight from the
-  action for a remote card.
+- **One focus implementation, three callers.** `focus_card()` serves the CLI,
+  the `/api/focus` route and (for a remote card) the detached CLI run the action
+  schedules. Web and terminal both POST `/api/focus`; neither shells out to
+  `rex`. Never add a fourth copy.
+- **Focus is two calls, not one.** `session.focus_block` only moves the focus
+  server-side; the desktop app switches tabs only when its own
+  `session.select {session_id, window_id}` runs. The window id comes from
+  `session.view`; the session must be attached first (`session.attach`) or
+  `focus_block` answers 409.
+- **Inside an action, wake the app with `rex.client.queue`, never
+  `client.perform`.** The app is blocked waiting for the action to return, so a
+  nested `client.perform` to it times out at 5s. `client.queue(action_name,
+  args)` hands the call back to the app and the server returns it as
+  `client_actions`. It only reaches the app on the *local* server, so a remote
+  card must be deferred: return at once, then `rex.exec` a detached
+  `nohup /bin/sh -c 'sleep 1.5; rex-board focus --host H …' &` (a plain
+  `rex.exec.start` child dies with the action; the CLI can reach the remote app
+  because `rex -S H do` runs there).
+- **stdin belongs to a thread, not `tokio::io::stdin()`.** The async stdin is
+  not cancellation safe, so a read cancelled by the animation tick silently
+  drops the keys. Bursts are parsed by `parse_keys()` — walk the whole burst, or
+  `↑↑` collapses to one key.
+- **The panel cursor is reverse video plus `▸`.** No new colour: the flash and
+  the selection share `\x1b[7m`. `selected`/`notice` are `#[serde(skip)]`
+  panel-only fields and must not leak into `/api/state`.
 - **The panel never assumes a size.** `render_frame` clamps width and height to
   `1`, layout degrades (panes → stacked → bare list) and `fit_cells` is the only
   last resort. Never reintroduce a minimum width.

@@ -18,7 +18,7 @@ use axum::extract::State as AxumState;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -242,6 +242,7 @@ async fn cmd_serve(args: &[String]) -> i32 {
         .route("/api/state", get(api_state))
         .route("/api/refresh", get(api_refresh_get).post(api_refresh_post))
         .route("/api/hosts", get(api_hosts_get).post(api_hosts_post))
+        .route("/api/focus", post(api_focus_post))
         .route("/favicon.ico", get(favicon))
         .route("/api/events", get(api_events))
         .fallback(not_found)
@@ -494,6 +495,65 @@ async fn api_refresh_post(
                 "ok": false,
                 "error": "give ?ms=<milliseconds> or ?refresh=<5s|500ms|2m>"
             })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/focus` — jump to the Rex session/pane behind a card. The web
+/// board and the terminal panel both call this instead of shelling out to
+/// `rex-board focus`, so there is one implementation.
+async fn api_focus_post(
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    body: String,
+) -> impl IntoResponse {
+    if !host_is_local(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !origin_is_local(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": "cross-origin request refused"})),
+        )
+            .into_response();
+    }
+    let json_body = serde_json::from_str::<Value>(&body).ok();
+    let pick = |key: &str| -> Option<String> {
+        q.get(key).cloned().or_else(|| {
+            json_body
+                .as_ref()
+                .and_then(|b| b.get(key))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+    };
+    let sid = pick("session_id").unwrap_or_default();
+    let bid = pick("block_id").unwrap_or_default();
+    let host = pick("host").unwrap_or_else(|| "local".to_string());
+    let host = if host.trim().is_empty() {
+        "local".to_string()
+    } else {
+        host.trim().to_string()
+    };
+    if sid.is_empty() || bid.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "give session_id and block_id"})),
+        )
+            .into_response();
+    }
+    match focus_card(&host, &sid, &bid).await {
+        Ok(v) => {
+            let mut out = v;
+            if let Some(o) = out.as_object_mut() {
+                o.insert("ok".into(), json!(true));
+            }
+            Json(out).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"ok": false, "focused": false, "error": e})),
         )
             .into_response(),
     }
@@ -1001,32 +1061,22 @@ return { focused = true, revision = r.revision, window_id = wid, shown = shown, 
 /// carries no server list), so this goes through the CLI with `-S <host>`.
 /// `session.focus_block` alone only changes server-side state; the app has to
 /// run its `session.select` action to actually switch tab/window.
-async fn cmd_focus(args: &[String]) -> i32 {
-    let sid = flag(args, "--session").unwrap_or_default();
-    let bid = flag(args, "--block").unwrap_or_default();
-    let host = flag(args, "--host").unwrap_or_else(|| "local".to_string());
-    if sid.is_empty() || bid.is_empty() {
-        eprintln!("rex-board: focus needs --session and --block");
-        return 2;
-    }
-
+/// Focus a card: attach the session on the server that owns it, move the
+/// server-side focus to the block, then ask the desktop app there to select
+/// the session/window. Shared by `rex-board focus` and `POST /api/focus`, so
+/// the web board and the terminal panel go through the same path.
+async fn focus_card(host: &str, sid: &str, bid: &str) -> Result<Value, String> {
     let mut cmd = tokio::process::Command::new(collector::rex_bin());
     if !host.is_empty() && host != "local" {
-        cmd.arg("-S").arg(&host);
+        cmd.arg("-S").arg(host);
     }
     let out = cmd
         .args(["do", "-e", FOCUS_LUA, "--json"])
         .arg(format!("s={sid}"))
         .arg(format!("b={bid}"))
         .output()
-        .await;
-    let out = match out {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("rex-board: could not run rex: {e}");
-            return 1;
-        }
-    };
+        .await
+        .map_err(|e| format!("could not run rex: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
@@ -1035,32 +1085,45 @@ async fn cmd_focus(args: &[String]) -> i32 {
         } else {
             stderr.trim().to_string()
         };
-        eprintln!("rex-board: could not focus on {host}: {msg}");
-        return 1;
+        return Err(format!("could not focus on {host}: {msg}"));
     }
     let v: Value = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
-    if v.get("focused").and_then(|f| f.as_bool()).unwrap_or(false) {
-        let shown = v.get("shown").and_then(|n| n.as_u64()).unwrap_or(0);
-        println!(
-            "{}",
-            json!({
-                "focused": true,
-                "host": host,
-                "session_id": sid,
-                "block_id": bid,
-                "window_id": v.get("window_id").cloned().unwrap_or(Value::Null),
-                "shown_in": shown,
-            })
-        );
-        0
-    } else {
+    if !v.get("focused").and_then(|f| f.as_bool()).unwrap_or(false) {
         let msg = v
             .get("err")
             .and_then(|e| e.as_str())
             .unwrap_or("no such block")
             .to_string();
-        eprintln!("rex-board: could not focus on {host}: {msg}");
-        1
+        return Err(format!("could not focus on {host}: {msg}"));
+    }
+    let shown = v.get("shown").and_then(|n| n.as_u64()).unwrap_or(0);
+    Ok(json!({
+        "focused": true,
+        "host": host,
+        "session_id": sid,
+        "block_id": bid,
+        "window_id": v.get("window_id").cloned().unwrap_or(Value::Null),
+        "shown_in": shown,
+    }))
+}
+
+async fn cmd_focus(args: &[String]) -> i32 {
+    let sid = flag(args, "--session").unwrap_or_default();
+    let bid = flag(args, "--block").unwrap_or_default();
+    let host = flag(args, "--host").unwrap_or_else(|| "local".to_string());
+    if sid.is_empty() || bid.is_empty() {
+        eprintln!("rex-board: focus needs --session and --block");
+        return 2;
+    }
+    match focus_card(&host, &sid, &bid).await {
+        Ok(v) => {
+            println!("{v}");
+            0
+        }
+        Err(e) => {
+            eprintln!("rex-board: {e}");
+            1
+        }
     }
 }
 
@@ -1131,6 +1194,45 @@ fn resize(size: &mut (usize, usize), last_frame: &mut String) {
     }
 }
 
+/// One keypress from the panel's stdin. Escape sequences are decoded into
+/// arrows so the caller never has to think about terminal encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    Up,
+    Down,
+    Char(char),
+}
+
+/// Decode a burst of bytes into the keys it contains. Arrow keys arrive as
+/// `ESC [ A/B` (or `ESC O A/B` on some terminals) and may be followed by more
+/// keys in the same read, so the burst is walked left to right. An
+/// unrecognised escape sequence is dropped rather than leaking its letters
+/// into the board as shortcuts.
+fn parse_keys(bytes: &[u8]) -> Vec<Key> {
+    let mut keys = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            // CSI / SS3 arrow: ESC [ X or ESC O X.
+            if i + 2 < bytes.len() && (bytes[i + 1] == b'[' || bytes[i + 1] == b'O') {
+                match bytes[i + 2] {
+                    b'A' => keys.push(Key::Up),
+                    b'B' => keys.push(Key::Down),
+                    _ => {}
+                }
+                i += 3;
+                continue;
+            }
+            // A lone ESC: ignore it, don't read the next byte as a key.
+            i += 1;
+            continue;
+        }
+        keys.push(Key::Char(bytes[i] as char));
+        i += 1;
+    }
+    keys
+}
+
 async fn run_panel_loop(port: u16) -> i32 {
     use tokio::signal::unix::{signal, SignalKind};
 
@@ -1144,19 +1246,48 @@ async fn run_panel_loop(port: u16) -> i32 {
     let mut sigterm = signal(SignalKind::terminate()).ok();
     let mut sigwinch = signal(SignalKind::window_change()).ok();
 
-    // Keys: q/Ctrl-C quits, r rescans now, f cycles the host filter, space
-    // pauses the refreshes. Only when stdin is a terminal; piped input is
-    // ignored so `panel --once | head` keeps working.
-    let mut keys = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        panel::EnterKeys::enable();
-        Some(tokio::io::BufReader::new(tokio::io::stdin()))
+    // Keys: ↑↓ pick a card, Enter focuses it, q/Ctrl-C quits, r rescans now,
+    // f cycles the host filter, space pauses the refreshes. Only when stdin is
+    // a terminal; piped input is ignored so `panel --once | head` keeps
+    // working.
+    //
+    // A dedicated thread owns stdin: `tokio::io::stdin()` hands the read to a
+    // blocking pool and is not cancellation safe, so a read cancelled by the
+    // animation tick silently swallowed the keys that arrived with it. The
+    // thread pushes whole bursts down a channel, which is.
+    let (key_tx, mut key_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let _keys = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        let guard = panel::EnterKeys::enable();
+        std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut stdin = std::io::stdin();
+            let mut buf = [0u8; 64];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if key_tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Some(guard)
     } else {
         None
     };
-    let mut key_buf = [0u8; 32];
     // Host filter: None = all hosts, Some(host) = only that host.
     let mut host_only: Option<String> = None;
     let mut paused = false;
+    // The card the Enter key would focus, keyed the same way the renderer keys
+    // its flashes, and a one-shot notice shown above the hints.
+    let mut selected: Option<String> = None;
+    let mut notice: Option<(String, tokio::time::Instant)> = None;
+    // Focus results come back from a task, so the panel keeps drawing while
+    // rex answers; the reply lands here and is shown above the hints.
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
 
     let guard = ScreenGuard::enter();
     let mut size = panel::term_size();
@@ -1171,36 +1302,124 @@ async fn run_panel_loop(port: u16) -> i32 {
     const TICK_MS: u64 = 110;
     let mut next_tick = tokio::time::Instant::now() + Duration::from_millis(TICK_MS);
     let mut last: Option<BoardState> = None;
+    // The state as drawn: host filter, pause flag, cursor and notice applied.
+    // Enter focuses whatever the frame the user is looking at highlights.
+    let mut shown: Option<BoardState> = None;
     let mut last_frame = String::new();
     let mut anim = panel::Animated::default();
+    // Set by `q`/Ctrl-C so a burst that carries more keys stops right there.
+    let mut quit = false;
 
     // A paused panel keeps drawing the frame it has, so the spinner stops but
     // the layout stays readable.
     loop {
-        let read_key = async {
-            match keys.as_mut() {
-                Some(r) => {
-                    use tokio::io::AsyncReadExt;
-                    match r.read(&mut key_buf).await {
-                        Ok(n) if n > 0 => Some(key_buf[n - 1] as char),
-                        _ => std::future::pending().await,
-                    }
-                }
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
-            key = read_key => {
-                match key {
-                    Some('q') | Some('Q') | Some('\u{3}') => break,
-                    Some('r') | Some('R') => {
+            key = async {
+                match key_rx.recv().await {
+                    Some(b) => b,
+                    // stdin ended: keep drawing, just stop listening for keys.
+                    None => std::future::pending::<Vec<u8>>().await,
+                }
+            } => {
+                // A burst can hold more than one key: stdin is read ahead on
+                // a blocking thread, so keys pressed while a frame is being
+                // drawn arrive together. Parse the whole burst instead of
+                // looking at the last byte, or `↑↑` would be read as one key
+                // and `↑` followed by Enter as a bare Enter.
+                for k in parse_keys(&key) {
+                match k {
+                    Key::Up => {
+                        let cur = selected.clone();
+                        selected = last
+                            .as_ref()
+                            .and_then(|st| panel::move_selection(st, cur.as_deref(), -1));
+                        next_tick = tokio::time::Instant::now();
+                    }
+                    Key::Down => {
+                        let cur = selected.clone();
+                        selected = last
+                            .as_ref()
+                            .and_then(|st| panel::move_selection(st, cur.as_deref(), 1));
+                        next_tick = tokio::time::Instant::now();
+                    }
+                    Key::Char(ch) => match ch {
+                    'q' | 'Q' | '\u{3}' => quit = true,
+                    'r' | 'R' => {
                         // Drop the cached state so the next frame repaints as
                         // soon as the fetch returns, and poll right away.
                         next_poll = tokio::time::Instant::now();
                         paused = false;
                     }
-                    Some(' ') => paused = !paused,
-                    Some('f') | Some('F') => {
+                    ' ' => paused = !paused,
+                    '\r' | '\n' => {
+                        // Focus the selected card through the same endpoint the
+                        // web board uses. Done in a task so the panel keeps
+                        // drawing while rex answers.
+                        let target = shown
+                            .as_ref()
+                            .and_then(|st| panel::selected_card(st).cloned());
+                        match target {
+                            None => {
+                                notice = Some((
+                                    "先按 ↑↓ 选一张卡片，再按 Enter 聚焦".to_string(),
+                                    tokio::time::Instant::now(),
+                                ));
+                            }
+                            Some(card) => {
+                                let host = if card.host.is_empty() {
+                                    "local".to_string()
+                                } else {
+                                    card.host.clone()
+                                };
+                                let sid = card.session_id.clone();
+                                let bid = card.block_id.clone();
+                                let label = card.app.clone();
+                                let tx = notice_tx.clone();
+                                notice = Some((
+                                    format!("正在聚焦 {label}…"),
+                                    tokio::time::Instant::now(),
+                                ));
+                                tokio::spawn(async move {
+                                    let body = json!({
+                                        "host": host,
+                                        "session_id": sid,
+                                        "block_id": bid,
+                                    })
+                                    .to_string();
+                                    let reply = tokio::task::spawn_blocking(move || {
+                                        http_post_body(port, "/api/focus", Some(&body))
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    let (msg, ok) = match reply {
+                                        Some(body) => {
+                                            let v: Value = serde_json::from_str(&body)
+                                                .unwrap_or(Value::Null);
+                                            if v.get("focused")
+                                                .and_then(|f| f.as_bool())
+                                                .unwrap_or(false)
+                                            {
+                                                (format!("已聚焦 {label}"), true)
+                                            } else {
+                                                let err = v
+                                                    .get("error")
+                                                    .and_then(|e| e.as_str())
+                                                    .unwrap_or("聚焦失败");
+                                                (format!("聚焦失败：{err}"), false)
+                                            }
+                                        }
+                                        None => {
+                                            (format!("聚焦失败：服务没有响应（端口 {port}）"), false)
+                                        }
+                                    };
+                                    let _ = tx.send((msg, ok));
+                                });
+                            }
+                        }
+                        next_tick = tokio::time::Instant::now();
+                    }
+                    'f' | 'F' => {
                         let hosts: Vec<String> = last
                             .as_ref()
                             .map(|st| st.hosts.iter().map(|h| h.host.clone()).collect())
@@ -1216,6 +1435,11 @@ async fn run_panel_loop(port: u16) -> i32 {
                         next_tick = tokio::time::Instant::now();
                     }
                     _ => {}
+                    },
+                }
+                }
+                if quit {
+                    break;
                 }
             }
             _ = sigint.recv() => break,
@@ -1236,6 +1460,12 @@ async fn run_panel_loop(port: u16) -> i32 {
                 }
             } => {
                 resize(&mut size, &mut last_frame);
+            }
+            got = notice_rx.recv() => {
+                if let Some((msg, _ok)) = got {
+                    notice = Some((msg, tokio::time::Instant::now()));
+                    next_tick = tokio::time::Instant::now();
+                }
             }
             _ = tokio::time::sleep_until(next_poll) => {
                 if paused {
@@ -1267,6 +1497,13 @@ async fn run_panel_loop(port: u16) -> i32 {
         let (w, h) = size;
         // The host filter applies to the state handed to the renderer, so the
         // panel shows exactly the lanes of the chosen host.
+        // A notice is a one-shot: it clears itself after a few seconds so the
+        // panel goes back to being a board and not a log.
+        if let Some((_, at)) = &notice {
+            if at.elapsed() > Duration::from_secs(6) {
+                notice = None;
+            }
+        }
         let filtered: Option<BoardState> = last.as_ref().map(|st| {
             let mut st = st.clone();
             if let Some(host) = &host_only {
@@ -1274,12 +1511,15 @@ async fn run_panel_loop(port: u16) -> i32 {
                 st.hosts.retain(|h| &h.host == host);
             }
             st.paused = paused;
+            st.selected = selected.clone();
+            st.notice = notice.as_ref().map(|(n, _)| n.clone());
             st
         });
         let frame = match &filtered {
             Some(st) => panel::render_frame(st, w, h, &mut anim),
             None => format!("  Connecting to rex-board on port {port}…"),
         };
+        shown = filtered;
         if frame != last_frame {
             print!("\x1b[H{frame}\x1b[0m");
             let _ = std::io::stdout().flush();

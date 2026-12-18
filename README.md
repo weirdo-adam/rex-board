@@ -43,6 +43,11 @@ After installing, five Rex actions exist:
 | `board_refresh` | Prompts for or sets the rescan interval (`rex do board_refresh value=5s`) |
 | `board_focus` | Picks a live agent and focuses the Rex session/pane it runs in, on any aggregated host (`rex do board_focus value=<session_id|block_id>`) |
 
+Hovering a web card reveals a small focus button, and `POST /api/focus` does
+the same thing for anything that can reach the port. The click never blocks on
+rex: a remote card is focused by a detached `rex-board focus --host H` that runs
+just after the request returns.
+
 They are also in the command palette under **Agent Board**.
 
 ## Commands
@@ -66,8 +71,9 @@ rex-board status
 the safety-net rescan — event pushes still land within a few hundred
 milliseconds. A bad `--port` is an error (exit 2), not a silent fallback.
 
-The terminal panel takes keys: `q` quits, `r` rescans right now, `f` cycles the
-host filter, space pauses the refreshes.
+The terminal panel takes keys: `↑↓` pick a card, `Enter` focuses it in Rex (the
+same thing the web card's hover button does), `q` quits, `r` rescans right now,
+`f` cycles the host filter, space pauses the refreshes.
 
 ### Environment
 

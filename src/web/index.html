@@ -455,6 +455,38 @@
   .foot-right { flex: none; font-size: 11px; color: var(--ink-3);
     font-variant-numeric: tabular-nums; white-space: nowrap; }
 
+  /* Focus: jump to the Rex session/pane behind a card. Same pill vocabulary as
+     the host capsule — hairline, ink fill on press, no new hue. It stays out of
+     the way until the card is hovered or the button is tabbed to. */
+  .focus-btn {
+    flex: none; display: inline-flex; align-items: center; gap: 4px;
+    height: 17px; padding: 0 7px;
+    border: 0; border-radius: var(--r-pill); background: transparent;
+    color: var(--ink-3); font-size: 10.5px; font-weight: 500;
+    opacity: 0; transition: opacity .15s ease-out, background .15s, color .15s;
+  }
+  .focus-btn svg { width: 11px; height: 11px; display: block; }
+  .card:hover .focus-btn, .focus-btn:focus-visible { opacity: 1; }
+  .focus-btn:hover { background: var(--control); color: var(--ink); }
+  .focus-btn:active { background: var(--control-hover); }
+  @media (prefers-reduced-motion: reduce) { .focus-btn { transition: none; } }
+
+  /* A one-line answer to the last focus attempt, above the status bar. */
+  .toast {
+    position: fixed; left: 50%; bottom: 42px; z-index: 70;
+    transform: translateX(-50%) translateY(4px);
+    max-width: min(520px, calc(100vw - 48px));
+    padding: 8px 14px; border-radius: var(--r-pill);
+    background: var(--menu-bg); color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--rule);
+    font-size: 12px; line-height: 1.35;
+    opacity: 0; pointer-events: none;
+    transition: opacity .18s ease-out, transform .32s cubic-bezier(.32, .72, 0, 1);
+  }
+  .toast.on { opacity: 1; transform: translateX(-50%); }
+  .toast.bad { color: var(--status-exited); }
+  @media (prefers-reduced-motion: reduce) { .toast { transition: opacity .18s linear; transform: translateX(-50%); } }
+
   /* ── status bar: hairline on the paper, nothing boxed ── */
   .hintbar { flex: none; display: flex; align-items: center; gap: 18px;
     height: 28px; padding: 0 16px 0 18px; margin: 0 calc(var(--pad-pane) * -1);
@@ -535,6 +567,7 @@
   </div>
 
   <div class="celebrate" id="celebrate" aria-hidden="true"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <div class="hintbar">
     <span class="spacer"></span>
@@ -627,6 +660,7 @@
     return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   }
 
+  const ICON_JUMP = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2.4h2.6V5"/><path d="M9.4 2.6 5.2 6.8"/><path d="M9 7.4v1.8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1h1.8"/></svg>';
   const ICON_DIR = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M1.5 4.5 3.5 2.5l2 2M10.5 7.5l-2 2-2-2"/><path d="M1.5 4.5h7.8a1.7 1.7 0 0 1 0 3.4H3"/></svg>';
   const ICON_TERM = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.6" y="2" width="8.8" height="8" rx="1.6"/><path d="M4 4.6h4M4 7h2.6"/></svg>';
 
@@ -743,7 +777,12 @@
 
     const status = statusLine(card);
 
+    const canFocus = !!(card.session_id && card.block_id);
+
     return '<article class="' + cls.join(' ') + '" data-block="' + esc(card.block_id) +
+      '" data-session="' + esc(card.session_id || '') +
+      '" data-host="' + esc(card.host || '') +
+      '" data-app="' + esc(card.app || '') +
       '" data-lane="' + esc(card.lane || 'unknown') + '">' +
       '<div class="card-top">' + avatarHtml(card.app) +
         '<div class="card-head">' +
@@ -753,6 +792,10 @@
       '</div>' +
       gaugeHtml(card) +
       '<div class="card-foot">' + status +
+        (canFocus
+          ? '<button class="focus-btn" type="button" data-focus="1" title="在 Rex 里聚焦这个 agent"' +
+            ' aria-label="在 Rex 里聚焦 ' + esc(title) + '">' + ICON_JUMP + '</button>'
+          : '') +
         '<span class="foot-right">' + esc(relTime(card.updated_at)) + '</span>' +
       '</div>' +
     '</article>';
@@ -884,6 +927,22 @@
       });
     }
 
+    // Focus: the same POST the terminal panel makes, so both views jump
+    // through one implementation.
+    for (const btn of $('board').querySelectorAll('[data-focus]')) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const art = btn.closest('.card');
+        if (!art) return;
+        focusCard({
+          host: art.getAttribute('data-host') || 'local',
+          session_id: art.getAttribute('data-session') || '',
+          block_id: art.getAttribute('data-block') || '',
+          app: art.getAttribute('data-app') || '',
+        });
+      });
+    }
+
     // Host capsules filter the board, the same way the toolbar segment does.
     for (const pill of $('board').querySelectorAll('[data-host-pill]')) {
       pill.addEventListener('click', (e) => {
@@ -921,6 +980,49 @@
       '数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 实时推送 · ' +
       okHosts + '/' + (state.hosts || []).length + ' hosts · 每 ' + refreshLabel(state.refresh_ms) + ' 兜底扫描 · 更新于 ' +
       new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  }
+
+  // ── focus ────────────────────────────────────────────────────────────
+
+  let toastTimer = null;
+  function toast(text, bad) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.toggle('bad', !!bad);
+    el.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('on'), 3800);
+  }
+
+  let focusBusy = false;
+  function focusCard(card) {
+    if (focusBusy) return;
+    if (!card.session_id || !card.block_id) {
+      toast('这张卡片没有 session，无法聚焦', true);
+      return;
+    }
+    focusBusy = true;
+    toast('正在聚焦 ' + (card.app || 'agent') + '…');
+    fetch('/api/focus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        host: card.host || 'local',
+        session_id: card.session_id,
+        block_id: card.block_id,
+      }),
+    })
+      .then((r) => r.json().catch(() => ({})).then((v) => ({ ok: r.ok, v })))
+      .then(({ ok, v }) => {
+        if (ok && v && v.focused) {
+          toast('已聚焦 ' + (card.app || 'agent') +
+            (v.shown_in === 0 ? '（Rex 没有打开的窗口）' : ''));
+        } else {
+          toast('聚焦失败：' + ((v && v.error) || '没有响应'), true);
+        }
+      })
+      .catch((e) => toast('聚焦失败：' + e.message, true))
+      .finally(() => { focusBusy = false; });
   }
 
   // ── live connection ──────────────────────────────────────────────────

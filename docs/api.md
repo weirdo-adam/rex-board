@@ -3,9 +3,9 @@
 Bound to `127.0.0.1` only (default port `4737`). Every `/api/*` route returns
 `403` when the request's `Host` header is not loopback — this defeats DNS
 rebinding, since the listener itself is already local. Write routes (`POST
-/api/refresh`, `POST /api/hosts`) additionally refuse a cross-origin `Origin`
-header: a page on another site can still POST to a local port, and the port is
-guessable.
+/api/refresh`, `POST /api/hosts`, `POST /api/focus`) additionally refuse a
+cross-origin `Origin` header: a page on another site can still POST to a local
+port, and the port is guessable.
 
 Every payload carries `"schema": 1` — the shape version, bumped when a field
 changes meaning so an open tab or an installed action can notice it is stale.
@@ -173,10 +173,50 @@ Bad input returns `400`:
 Succeeding pushes a fresh state over SSE, so connected boards update the
 displayed interval without a reload.
 
+## `POST /api/focus`
+
+Brings the Rex window that holds a card to the front, and focuses the card's
+block inside it. This is what the web card's hover button and the terminal
+panel's Enter key call, so the front end never shells out to `rex`.
+
+Parameters (query string or JSON body, pick one):
+
+- `session_id` — the card's `session_id` (required)
+- `block_id` — the card's `block_id` (required)
+- `host` — the host the card was collected from; `local` when omitted
+
+```json
+{
+  "ok": true,
+  "focused": true,
+  "host": "remote-vm",
+  "session_id": "session:…",
+  "block_id": "block:…",
+  "window_id": "window:…",
+  "shown_in": 1
+}
+```
+
+`shown_in` is how many desktop clients were told to switch to the session.
+`0` means the block was focused but no running Rex app picked the session up —
+the card is open in a window that is not currently attached to that server.
+
+Errors:
+
+| Status | Body |
+| --- | --- |
+| `400` | `{"ok": false, "error": "give session_id and block_id"}` |
+| `403` | Missing loopback `Host`, or a cross-origin `Origin` |
+| `502` | `{"ok": false, "focused": false, "error": "<rex's reason>"}` — the id was wrong, or the session lives on another server |
+
+A remote card is focused by asking that host's Rex server (`rex -S <host> do
+…`), so it needs the same SSH access the collector already uses.
+
 ## Errors
 
 | Status | When |
 | --- | --- |
-| `400` | Unparseable refresh value |
+| `400` | Unparseable refresh value, or a missing `session_id`/`block_id` on `/api/focus` |
 | `403` | Non-loopback `Host` header on any `/api/*` route, or a cross-origin `Origin` on a write route |
 | `404` | Any other path |
+| `502` | `/api/focus` could not reach rex or the ids did not name a block |

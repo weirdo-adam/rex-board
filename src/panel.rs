@@ -302,18 +302,23 @@ fn card_rows(
     now: u64,
     an: &Animated,
     spinner: &str,
+    selected_key: &str,
 ) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
+    let selected = selected_key == card_key(card);
 
     // A one-shot highlight on enter / lane change. `[7m` reverse video is
     // the terminal's version of the web card's lane flash and needs no new
-    // colour.
+    // colour. The keyboard cursor reuses the same reverse video so a focused
+    // card is marked without inventing a colour; a `▸` marker tells the two
+    // apart at a glance.
     let flash = an.flash_for(card) > 0;
-    let row_style = if flash {
+    let row_style = if flash || selected {
         REV.to_string()
     } else {
         String::new()
     };
+    let marker = if selected { "▸" } else { "▍" };
 
     // 1. Title row: the agent name leads (the web card's avatar), the title
     // follows, and the age rides at the right edge. Everything wraps: the pane
@@ -331,7 +336,7 @@ fn card_rows(
         let title_lines = wrap_cells(&card_title(card), title_room, cw.saturating_sub(head_w));
         let first = title_lines.first().cloned().unwrap_or_default();
         rows.push(justify(
-            format!("{row_style}{color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"),
+            format!("{row_style}{color}{marker}{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"),
             2 + app_w + 2 + text_w(&first),
             &format!("{C_FAINT}{age_text}{RESET}"),
             age_w,
@@ -347,7 +352,7 @@ fn card_rows(
         let mut first = true;
         for line in wrap_cells(app, cw.saturating_sub(2), cw.saturating_sub(2)) {
             let lead = if first {
-                format!("{row_style}{color}▍{RESET} ")
+                format!("{row_style}{color}{marker}{RESET} ")
             } else {
                 "  ".to_string()
             };
@@ -440,6 +445,7 @@ fn stacked_body(
     now: u64,
     an: &Animated,
     spinner: &str,
+    selected_key: &str,
 ) -> Vec<String> {
     // Narrow terminals shrink every indent so nothing spills past `width`;
     // the stacked layout is the last resort and must survive a 10-column pane.
@@ -482,12 +488,17 @@ fn stacked_body(
         }
 
         for (i, card) in cards.iter().enumerate() {
+            let key = card_key(card);
             let flash = an.flash_for(card) > 0;
-            let row_style = if flash {
+            // The keyboard cursor: same reverse video as a flash, plus the
+            // `▸` marker so the focused card reads as selected, not new.
+            let selected = selected_key == key;
+            let row_style = if flash || selected {
                 REV.to_string()
             } else {
                 String::new()
             };
+            let marker = if selected { "▸" } else { "▍" };
 
             let age = ago_at(card.updated_at.as_deref(), now);
             let age_w = text_w(&age);
@@ -506,7 +517,7 @@ fn stacked_body(
                 let first = title_lines.first().cloned().unwrap_or_default();
                 block.push(justify(
                     format!(
-                        "{ind}{row_style}{color}▍{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"
+                        "{ind}{row_style}{color}{marker}{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"
                     ),
                     indent + head_w + text_w(&first),
                     &format!("{C_FAINT}{age}{RESET}"),
@@ -525,7 +536,7 @@ fn stacked_body(
                 let mut first = true;
                 for line in wrap_cells(app, inner.saturating_sub(2), inner.saturating_sub(2)) {
                     let lead = if first {
-                        format!("{ind}{row_style}{color}▍{RESET} ")
+                        format!("{ind}{row_style}{color}{marker}{RESET} ")
                     } else {
                         " ".repeat(indent + 2)
                     };
@@ -824,6 +835,59 @@ pub fn render(state: &BoardState, width: usize, height: usize) -> String {
     render_frame(state, width, height, &mut Animated::default())
 }
 
+/// The cards in board order: lane by lane, newest first inside a lane. The
+/// keyboard cursor walks this list, so what the eye reads top-left to
+/// bottom-right is exactly the order the arrow keys follow.
+pub fn board_keys(state: &BoardState) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for (id, ..) in LANES {
+        let mut list: Vec<&Card> = state.cards.iter().filter(|c| c.lane == id).collect();
+        list.sort_by(|a, b| {
+            b.updated_at
+                .as_deref()
+                .unwrap_or("")
+                .cmp(a.updated_at.as_deref().unwrap_or(""))
+        });
+        keys.extend(list.into_iter().map(card_key));
+    }
+    keys
+}
+
+/// Where the cursor lands after a move by `step` (signed): clamped to the
+/// current list, and pulled back onto a real card when the selected one is
+/// gone. `None` means nothing is selected yet.
+pub fn move_selection(state: &BoardState, cur: Option<&str>, step: isize) -> Option<String> {
+    let keys = board_keys(state);
+    if keys.is_empty() {
+        return None;
+    }
+    let last = keys.len() as isize - 1;
+    let next = match cur {
+        None => {
+            if step >= 0 {
+                0
+            } else {
+                last
+            }
+        }
+        Some(c) => {
+            let at = keys.iter().position(|k| k == c);
+            let base = match at {
+                Some(i) => i as isize + step,
+                None => 0,
+            };
+            base.clamp(0, last)
+        }
+    };
+    keys.get(next as usize).cloned()
+}
+
+/// The card the panel's Enter key would focus, if any.
+pub fn selected_card(state: &BoardState) -> Option<&Card> {
+    let key = state.selected.as_deref()?;
+    state.cards.iter().find(|c| card_key(c) == key)
+}
+
 /// Like [`render`], but keeps animation state across frames so newly seen cards
 /// flash once, cards that change lane flash once, and the spinner ticks.
 pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut Animated) -> String {
@@ -833,6 +897,7 @@ pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut An
     let width = width.max(1);
     let height = height.max(1);
     let now = now_ms();
+    let sel = state.selected.as_deref().unwrap_or("");
     an.observe(&state.cards);
     an.advance_spinner(state.paused);
     let spinner = an.spinner();
@@ -922,7 +987,7 @@ pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut An
                     .saturating_sub(4)
                     .max(MIN_INNER.min(col_w.saturating_sub(2)));
                 columns.push(lane_column(
-                    id, name, color, &cards, cw, col_w, body_rows, now, an, spinner,
+                    id, name, color, &cards, cw, col_w, body_rows, now, an, spinner, sel,
                 ));
             }
             for row in 0..body_rows {
@@ -937,7 +1002,7 @@ pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut An
             }
         } else {
             // Narrow terminal: one lane per block, compact card lines.
-            for r in stacked_body(&by_lane, width, body_rows, now, an, spinner) {
+            for r in stacked_body(&by_lane, width, body_rows, now, an, spinner, sel) {
                 out.push(r);
             }
         }
@@ -1135,7 +1200,7 @@ fn footer_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     let total = state.hosts.len();
     let age = age_label(state.generated_at, now);
     let text = format!(
-        "数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送 · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · q 退出 · r 刷新 · f 过滤 host · 空格 暂停{}",
+        "数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送 · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · q 退出 · r 刷新 · f 过滤 host · 空格 暂停 · ↑↓ 选卡片 · Enter 聚焦{}",
         ok,
         total,
         refresh_label(state.refresh_ms),
@@ -1147,10 +1212,18 @@ fn footer_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     let indent = if width >= 4 { 2 } else { 0 };
     let pad = " ".repeat(indent);
     let room = width.saturating_sub(indent).max(1);
-    wrap_cells(&text, room, room)
-        .into_iter()
-        .map(|l| format!("{C_FAINT}{pad}{l}{RESET}"))
-        .collect()
+    let mut out: Vec<String> = Vec::new();
+    // The outcome of the last focus attempt rides above the hints, so a
+    // failure is visible instead of silent. It fades on its own.
+    if let Some(n) = state.notice.as_deref().filter(|n| !n.trim().is_empty()) {
+        for line in wrap_cells(n, room, room) {
+            out.push(format!("{C_META}{pad}{line}{RESET}"));
+        }
+    }
+    for l in wrap_cells(&text, room, room) {
+        out.push(format!("{C_FAINT}{pad}{l}{RESET}"));
+    }
+    out
 }
 
 /// One lane pane, drawn as a full-height column of `col_w` cells with hairline
@@ -1167,6 +1240,7 @@ fn lane_column(
     now: u64,
     an: &Animated,
     spinner: &str,
+    selected_key: &str,
 ) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
     let border = |s: &str| format!("{C_RULE}{s}{RESET}");
@@ -1192,7 +1266,7 @@ fn lane_column(
         content.push(format!("{C_FAINT}空{RESET}"));
     } else {
         for (i, card) in cards.iter().enumerate() {
-            let card_lines = card_rows(card, color, cw, now, an, spinner);
+            let card_lines = card_rows(card, color, cw, now, an, spinner, selected_key);
             let sep = if i + 1 < cards.len() { 1 } else { 0 };
             if content.len() + card_lines.len() + sep > content_rows {
                 while content.len() + 1 < content_rows {
@@ -1449,6 +1523,8 @@ mod tests {
                     scanned_at: now,
                 },
             ],
+            selected: None,
+            notice: None,
             cards: vec![
                 card(
                     "working",
@@ -1524,6 +1600,61 @@ mod tests {
     /// cell — the right pane border used to vanish in real terminals because of
     /// exactly that. Every row must clear first and then print, never the
     /// reverse, and the frame must not end with an erase.
+    #[test]
+    fn the_cursor_marks_exactly_one_card() {
+        let mut st = state();
+        let keys = board_keys(&st);
+        assert!(keys.len() >= 2, "the fixture needs two cards");
+        st.selected = Some(keys[1].clone());
+        let frame = render_frame(&st, 120, 40, &mut Animated::default());
+        let plain: String = frame
+            .split('\n')
+            .map(plain_ansi)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(plain.matches('▸').count(), 1);
+        // The selected card's row carries reverse video.
+        assert!(frame.contains("\x1b[7m"));
+        // The selected card is the one selected_card hands back, and it is the
+        // card the cursor stayed on.
+        assert_eq!(card_key(selected_card(&st).unwrap()), keys[1]);
+    }
+
+    #[test]
+    fn the_cursor_moves_in_board_order_and_clamps() {
+        let st = state();
+        let keys = board_keys(&st);
+        let last = keys.len() as isize - 1;
+        assert_eq!(
+            move_selection(&st, None, 1).as_deref(),
+            Some(keys[0].as_str())
+        );
+        assert_eq!(
+            move_selection(&st, None, -1).as_deref(),
+            Some(keys[last as usize].as_str())
+        );
+        assert_eq!(
+            move_selection(&st, Some(&keys[0]), 1).as_deref(),
+            Some(keys[1].as_str())
+        );
+        assert_eq!(
+            move_selection(&st, Some(&keys[last as usize]), 1).as_deref(),
+            Some(keys[last as usize].as_str())
+        );
+        assert_eq!(
+            move_selection(&st, Some(&keys[0]), -1).as_deref(),
+            Some(keys[0].as_str())
+        );
+        // A key that no longer exists lands on the first card rather than
+        // leaving nothing selected.
+        assert_eq!(
+            move_selection(&st, Some("block:gone"), 1).as_deref(),
+            Some(keys[0].as_str())
+        );
+        let empty = BoardState::default();
+        assert_eq!(move_selection(&empty, None, 1), None);
+    }
+
     #[test]
     fn clears_before_writing_not_after() {
         let frame = render(&state(), 149, 53);

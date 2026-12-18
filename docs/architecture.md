@@ -143,28 +143,79 @@ The actions call the binary rather than reimplementing collection:
   palette or a key, it first reads the current interval and prompts with
   `rex.ui.input`, then confirms the applied value with `rex.ui.pick`. From the
   CLI an empty argument just reports the current interval, as before.
-- `board_focus` — `rex-board cards` for the picker, then `rex-board focus`
-  with the chosen `session_id` / `block_id` and `host`. With no `value` the
-  palette lists the cards that report a session; `value=<session_id|block_id>`
-  jumps straight there.
+- `board_focus` — `rex-board cards` for the picker, then focus the chosen
+  `session_id` / `block_id` on its `host`. With no `value` the palette lists
+  the cards that report a session; `value=<session_id|block_id>` jumps straight
+  there.
 
-Focusing is deliberately not a `rex.session.focus_block` call inside the
-action. Two things get in the way: a config-loaded action runs on the local
-server and its request lists no remote servers, so `rex.server("remote-vm")`
-fails with *the request being handled did not list one*; and a control stream
-that has not attached to the session gets `409 stream is not attached to
-session`. `rex-board focus` sidesteps both by running `rex -S <host> do -e …`
-(attach, then focus) with a 20s timeout and reporting the server's message on
-failure.
+### Focusing a card
 
-`session.focus_block` is server-side only: it moves the session's focus but no
-desktop app switches tabs because of it. So after focusing, the script lists
-the app clients on that server (`client.list` with `kinds = {"app"}`) and asks
-each connected one to run its own `session.select` action through
-`client.perform` (with the window id it looked up from `session.view`), which is
-what makes the app show that session and window. The count of clients that
-answered is reported as `shown_in`; a client that times out is ignored rather
-than failing the focus.
+There is one implementation, in `focus_card()`, and three ways in: the
+`rex-board focus` CLI, the `board_focus` action, and `POST /api/focus` (which
+the web card and the terminal panel both call). All three end up doing the same
+two things, and the second one is the half that people forget:
+
+1. `session.focus_block` on the server that owns the session — server-side
+   state only, it moves the focus inside the window but no desktop app switches
+   tabs because of it;
+2. the desktop app's own `session.select {session_id, window_id}` — this is
+   what actually raises the window.
+
+The window id comes from `session.view`. The session has to be attached first
+(`session.attach`), or `focus_block` answers `409 stream is not attached to
+session`.
+
+**The two halves are sent differently depending on where they run.** From the
+CLI there is no Rex app in the way, so `focus_card()` collects the app clients
+on the server (`client.list` with `kinds = {"app"}`) and calls `client.perform`
+on each, reporting how many answered as `shown_in`. Inside a Rex action the app
+is blocked waiting for the action to return, so a nested `client.perform` for
+*the same* app times out after 5s: `board_focus` therefore uses
+`rex.client.queue("session.select", {session_id, window_id})` instead, which
+hands the action back to the app to run once it is free — the server returns it
+as `client_actions`.
+
+A remote card has a further wrinkle: `client.queue` only reaches the app
+attached to the *local* server, and the session lives on another host's server.
+So `board_focus` returns immediately for a remote card (`deferred: true`,
+`shown_in: 0`) and hands the work to a detached shell — `rex.exec` with
+`nohup … &`, because a plain child dies when the action returns — that waits a
+beat for the action to finish and then runs `rex-board focus --host H`. That
+CLI path runs `rex -S H do -e …` and can reach the remote app, which is why the
+action itself cannot: a config-loaded action's request lists no remote servers
+(`rex.server("remote-vm")` says *the request being handled did not list one*)
+and `rex.session.attach` is not exposed on the action's table (`rex.call(
+"session.attach", …)` works).
+
+`shown_in: 0` on a CLI/HTTP focus means no app client answered — the pane was
+focused server-side but the session is not open in an attached window.
+
+## Terminal panel
+
+`rex-board panel` renders the same `/api/state` the web board does, so the two
+never disagree. The panel is a full-screen alternate-buffer app that redraws on
+a 110ms tick: no libc termios struct games beyond clearing `ICANON|ECHO`, and
+every line is measured in cells (CJK counts as two) so nothing is ever clipped
+or wrapped.
+
+Keys: `↑↓` move the cursor through the cards in board order (lane order, then
+newest first — the same order the renderer lays out), `Enter` focuses the
+selected card through `POST /api/focus`, `q`/Ctrl-C quits, `r` rescans now, `f`
+cycles the host filter, space pauses the refreshes.
+
+The cursor is shown with the same reverse video as the one-shot entry / lane
+flash, plus a `▸` marker in place of the usual `▍`, so selecting needs no new
+colour. `selected` is a panel-only field (`#[serde(skip)]` on `BoardState`) and
+never reaches `/api/state`. Enter focuses whatever the frame on screen
+highlights, not a freshly polled snapshot, and the focus call runs on a task so
+the panel keeps animating while rex answers; the outcome arrives over a channel
+and is shown as a one-shot notice above the hints (cleared after 6s).
+
+stdin is owned by a dedicated thread that pushes byte bursts down a channel.
+`tokio::io::stdin()` reads on a blocking pool and is not cancellation safe: a
+read cancelled by the animation tick swallows the keys that arrived with it.
+Bursts are decoded by `parse_keys()`, which walks the whole burst — so `↑↑` or
+`↑` followed by Enter are two keys, not one.
 
 ## Frontend (`src/web/index.html`)
 

@@ -132,6 +132,14 @@ pub struct BoardState {
     /// set by the server, and not part of `/api/state`.
     #[serde(skip)]
     pub paused: bool,
+    /// Panel-only: `card_key` of the card the keyboard cursor is on, so the
+    /// panel can focus it without a mouse. Never set by the server.
+    #[serde(skip)]
+    pub selected: Option<String>,
+    /// Panel-only: a one-line message shown next to the hints (e.g. the
+    /// outcome of a focus attempt). Decays on its own in the panel loop.
+    #[serde(skip)]
+    pub notice: Option<String>,
 }
 
 impl Default for BoardState {
@@ -143,6 +151,8 @@ impl Default for BoardState {
             hosts: Vec::new(),
             cards: Vec::new(),
             paused: false,
+            selected: None,
+            notice: None,
         }
     }
 }

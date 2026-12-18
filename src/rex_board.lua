@@ -312,53 +312,97 @@ rex.action{
       return { focused = false, reason = "no target" }
     end
 
-    -- Focusing goes through the CLI: a card collected from another host lives
-    -- in that host's Rex server, and a config-loaded action has no handle on it
-    -- (`rex.server(label)` says "the request being handled did not list one"),
-    -- so `rex-board focus` re-runs `rex -S <host> do` for us. The session also
-    -- has to be attached to that control stream first, or the call fails with
-    -- `409 stream is not attached to session`.
+    -- Focusing has two halves and they must not be done the same way. A card
+    -- on *this* server can be focused entirely from here, but not with
+    -- `client.perform`: the Rex app is blocked waiting for this action to
+    -- return, so asking it to run `session.select` times out. `client.queue`
+    -- hands the action back to the app to run once it is free, which is the
+    -- only thing that works from the palette.
     local host = trim(target.host or "local")
-    local r = rex.exec({
-      BIN,
-      "focus",
-      "--host",
-      host,
-      "--session",
-      tostring(target.session_id),
-      "--block",
-      tostring(target.block_id),
-    }, { timeout = 20 })
-    if r == nil then
-      show_result("Agent Board", "could not run " .. BIN, "try again", "alert")
-      return { focused = false, reason = "cannot run rex-board" }
-    end
-    if not r.ok then
-      local why = trim(r.stderr ~= "" and r.stderr or r.stdout)
-      show_result(
-        "Agent Board",
-        "could not focus " .. tostring(target.block_id) .. " on " .. host,
-        why,
-        "alert")
-      return { focused = false, reason = why }
-    end
-    -- `focus` prints the window it found and how many desktop clients it
-    -- switched; pass them through so a script run of the action can tell.
-    local shown, window_id = 0, nil
-    if r.stdout ~= nil and r.stdout ~= "" then
-      local ok, v = pcall(rex.json.decode, r.stdout)
-      if ok and type(v) == "table" then
-        shown = tonumber(v.shown_in) or 0
-        window_id = v.window_id
+    local is_local = host == "" or host == "local"
+    if is_local and rex.session ~= nil then
+      local sid = tostring(target.session_id)
+      local bid = tostring(target.block_id)
+      -- `rex.session.attach` is not exposed on an action's table, but the
+      -- same call through `rex.call` works. Attaching first is required or
+      -- focus_block answers 409 `stream is not attached to session`.
+      pcall(rex.call, "session.attach", { session_id = sid })
+      -- Find the window first: session.select wants the window, not the block.
+      local wid = nil
+      local view = rex.call("session.view", { session_id = sid })
+      for _, w in ipairs((view or {}).windows or {}) do
+        for _, l in ipairs(w.layers or {}) do
+          for _, blk in ipairs(l.blocks or {}) do
+            if blk.block_id == bid then wid = w.window_id end
+          end
+        end
       end
+      local r, e
+      if type(rex.session.focus_block) == "function" then
+        r, e = rex.session.focus_block{ session_id = sid, block_id = bid }
+      else
+        r, e = rex.call("session.focus_block", { session_id = sid, block_id = bid })
+      end
+      if r == nil then
+        local why = trim(tostring(e))
+        show_result("Agent Board", "could not focus " .. bid, why, "alert")
+        return { focused = false, reason = why }
+      end
+      local queued = false
+      if rex.client ~= nil and rex.client.queue ~= nil then
+        local ok = pcall(rex.client.queue, "session.select", {
+          session_id = sid,
+          window_id = wid,
+        })
+        queued = ok
+      end
+      return {
+        focused = true,
+        host = host,
+        session_id = sid,
+        block_id = bid,
+        window_id = wid,
+        shown_in = queued and 1 or 0,
+        app = target.app,
+      }
+    end
+
+    -- A card collected from another host lives in that host's Rex server, and
+    -- a config-loaded action has no handle on it (`rex.server(label)` says "the
+    -- request being handled did not list one"), so `rex-board focus` re-runs
+    -- `rex -S <host> do` for us. The session also has to be attached to that
+    -- control stream first, or the call fails with
+    -- `409 stream is not attached to session`. The remote desktop app is busy
+    -- waiting for this action just like the local one, so the CLI has to run
+    -- after the action returns: hand it to a detached shell that waits a beat
+    -- and then focuses. `rex.exec` alone would die with the action.
+    local sid = tostring(target.session_id)
+    local bid = tostring(target.block_id)
+    local function shq(v)
+      return "'" .. tostring(v):gsub("'", "'\\''") .. "'"
+    end
+    local cmd = table.concat({
+      shq(BIN), "focus",
+      "--host", shq(host),
+      "--session", shq(sid),
+      "--block", shq(bid),
+    }, " ")
+    local launch = "nohup /bin/sh -c 'sleep 1.5; " .. cmd:gsub("'", "'\\''") ..
+      "' >/dev/null 2>&1 &"
+    local q = rex.exec({ "/bin/sh", "-c", launch }, { timeout = 5 })
+    if q == nil or not q.ok then
+      local why = "could not schedule focus on " .. host
+      show_result("Agent Board", "could not focus " .. bid, why, "alert")
+      return { focused = false, reason = why }
     end
     return {
       focused = true,
       host = host,
-      session_id = target.session_id,
-      block_id = target.block_id,
-      window_id = window_id,
-      shown_in = shown,
+      session_id = sid,
+      block_id = bid,
+      window_id = nil,
+      shown_in = 0,
+      deferred = true,
       app = target.app,
     }
   end,
