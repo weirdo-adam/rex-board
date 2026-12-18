@@ -152,26 +152,22 @@ fn wrap_status(glyph: &str, word: &str, detail: &str, width: usize) -> Vec<Strin
     let mut rest = detail.to_string();
     let mut first = true;
     while !rest.is_empty() && out.len() < 3 {
-        let prefix = if first { "   " } else { "   " };
-        let piece = clip(&rest, avail);
-        let taken = piece.chars().count() - if piece.ends_with('…') { 1 } else { 0 };
+        // Continuation lines hang off the `· ` bullet, so they read as part of
+        // the same status rather than as a new field.
+        let marker = if first { "   · " } else { "     " };
+        let room = width.saturating_sub(text_w(marker));
         let mut shown = String::new();
         let mut used = 0usize;
         for c in rest.chars() {
             let w = char_w(c);
-            if used + w > avail {
+            if used + w > room {
                 break;
             }
             shown.push(c);
             used += w;
         }
-        if first {
-            out.push(clip(&format!("{prefix}· {shown}"), width));
-            first = false;
-        } else {
-            out.push(clip(&format!("{prefix}  {shown}"), width));
-        }
-        let _ = (piece, taken);
+        out.push(format!("{marker}{shown}"));
+        first = false;
         rest = rest.chars().skip(shown.chars().count()).collect();
     }
     if !rest.is_empty() {
