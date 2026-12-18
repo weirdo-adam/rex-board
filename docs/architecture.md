@@ -76,14 +76,22 @@ only ever wants the newest state.
 ## Terminal panel (`src/panel.rs`)
 
 Pure function: `render(&BoardState, width, height) -> String`, no I/O, no
-dependencies. It:
+dependencies. It mirrors the web board rather than inventing a second layout:
 
-- measures CJK/emoji as two columns (`char_w`/`text_w`) and clips with `…`;
-- groups cards by lane, one line each, with the right side degrading
-  `cwd · host · session` → `cwd` → truncated status as width shrinks;
-- pads every line to the terminal width and clears to end of line;
-- emits exactly `height` lines, ending with `… 还有 N 张卡片` when cards do not
-  fit.
+- measures CJK/emoji as two columns (`char_w`/`text_w`), clips with `…`, and
+  strips ANSI when measuring so escape sequences never count as cells;
+- five lane panes side by side (box-drawing hairlines, one-cell gap) once a pane
+  is at least 24 cells wide and the terminal has room; below that, lanes stack
+  top to bottom with the same fields;
+- one card is a title row (agent name + title + age), a wrapped status row, an
+  optional progress bar (only when the agent reported a number), `cwd`, and
+  `session · host` — the web card's order;
+- parses Rex's ISO-8601 `updated_at` in-house (`parse_iso_ms`) so the age wording
+  matches the web `relTime`;
+- emits exactly `height` lines: title, host-error strips, the board, a blank
+  row, the footer; overflow is marked `… 还有 N 张`;
+- unit tests cover line widths across an 11×6 size matrix, field presence, and
+  timestamp parsing.
 
 `main.rs` drives it: alternate screen on, cursor hidden, `SIGWINCH` re-measures,
 `SIGINT`/`SIGTERM` exit, and a `ScreenGuard` restores the terminal on every exit

@@ -79,7 +79,9 @@ multiplexer), set it explicitly for a one-off frame:
 COLUMNS=80 LINES=28 rex-board panel --once
 ```
 
-Otherwise resize the window — `SIGWINCH` re-measures live.
+Otherwise resize the window — `SIGWINCH` re-measures live. The five-pane grid
+needs about 120 columns (each pane 24 wide); narrower terminals get the stacked
+layout, which is intended, not a wrap bug.
 
 If a Ctrl-C left the terminal in a strange state, `reset` restores it. The panel
 uses a `ScreenGuard` that restores on normal exit and on panics, so this should
