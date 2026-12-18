@@ -29,6 +29,9 @@ use collector::Collector;
 use model::{clamp_refresh_ms, parse_refresh_ms, BoardState, DEFAULT_REFRESH_MS};
 
 const DEFAULT_PORT: u16 = 4737;
+/// Version of the `/api/*` shapes. Bumped when a field changes meaning, so a
+/// stale open tab or an installed action can tell it is out of date.
+const SCHEMA: u32 = 1;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const INDEX_HTML: &str = include_str!("web/index.html");
 const ACTION_LUA: &str = include_str!("rex_board.lua");
@@ -55,6 +58,8 @@ async fn main() {
         "ensure" | "open" => cmd_ensure(rest).await,
         "panel" => cmd_panel(rest).await,
         "refresh" => cmd_refresh(rest).await,
+        "cards" => cmd_cards(rest).await,
+        "hosts" => cmd_hosts(rest).await,
         "install" => cmd_install(rest).await,
         "uninstall" => cmd_uninstall(rest).await,
         "status" => cmd_status(rest).await,
@@ -96,7 +101,11 @@ Usage:
   rex-board status     [--port N]
       Print whether a board server is running.
   rex-board refresh    [VALUE]
-      Show the running server's rescan interval, or change it (e.g. 5s, 500ms, 2m).
+      Show the running server's rescan interval, or change it (e.g. 5s, 500ms, 2m, 1h).
+  rex-board cards      [--port N] [--json]
+      Print the cards the board currently shows (JSON by default).
+  rex-board hosts      [--port N] [a,b]
+      Print the aggregated hosts, or replace them on the running server.
 
 Environment:
   REX_BOARD_PORT     port to listen on (default {DEFAULT_PORT})
@@ -121,15 +130,34 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     None
 }
 
-fn port_flag(args: &[String]) -> u16 {
-    flag(args, "--port")
-        .and_then(|s| s.parse().ok())
-        .or_else(|| {
-            std::env::var("REX_BOARD_PORT")
-                .ok()
-                .and_then(|s| s.parse().ok())
-        })
-        .unwrap_or(DEFAULT_PORT)
+/// `--port N` or REX_BOARD_PORT. A value that is not a usable port is an
+/// error rather than a silent fall back to the default: quietly binding 4737
+/// when someone asked for 8080 is worse than refusing to start.
+fn port_flag(args: &[String]) -> Result<u16, String> {
+    let raw = flag(args, "--port").or_else(|| std::env::var("REX_BOARD_PORT").ok());
+    let Some(raw) = raw else {
+        return Ok(DEFAULT_PORT);
+    };
+    let raw = raw.trim().to_string();
+    match raw.parse::<u16>() {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(format!(
+            "bad port {raw:?}: give a number between 1 and 65535"
+        )),
+    }
+}
+
+/// Resolve the port or print why not, for the commands that take `--port`.
+macro_rules! port_or_exit {
+    ($args:expr) => {
+        match port_flag($args) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("rex-board: {e}");
+                return 2;
+            }
+        }
+    };
 }
 
 /// `--refresh VALUE` or REX_BOARD_REFRESH, in milliseconds. An unparseable
@@ -152,7 +180,7 @@ fn split_list(s: &str) -> Vec<String> {
 // ─── serve ────────────────────────────────────────────────────────────────
 
 async fn cmd_serve(args: &[String]) -> i32 {
-    let port = port_flag(args);
+    let port = port_or_exit!(args);
     let hosts_arg = flag(args, "--hosts")
         .or_else(|| std::env::var("REX_BOARD_HOSTS").ok())
         .unwrap_or_default();
@@ -191,6 +219,8 @@ async fn cmd_serve(args: &[String]) -> i32 {
         .route("/api/health", get(health))
         .route("/api/state", get(api_state))
         .route("/api/refresh", get(api_refresh_get).post(api_refresh_post))
+        .route("/api/hosts", get(api_hosts_get).post(api_hosts_post))
+        .route("/favicon.ico", get(favicon))
         .route("/api/events", get(api_events))
         .fallback(not_found)
         .with_state(state);
@@ -234,20 +264,76 @@ fn host_is_local(headers: &HeaderMap) -> bool {
     else {
         return true; // no Host header: not a browser
     };
-    let name = host.split(':').next().unwrap_or("").to_ascii_lowercase();
-    name == "127.0.0.1" || name == "localhost" || name == "[::1]"
+    is_loopback_name(host)
 }
 
-async fn health(AxumState(st): AxumState<AppState>) -> impl IntoResponse {
+/// True when `authority` (with or without a port, IPv6 in brackets) names the
+/// loopback interface.
+fn is_loopback_name(authority: &str) -> bool {
+    let authority = authority.trim();
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        // `[::1]:4737` → `::1`; an unterminated bracket is not loopback.
+        match rest.split_once(']') {
+            Some((inside, _)) => inside,
+            None => return false,
+        }
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host.to_ascii_lowercase();
+    host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+/// A state-changing request must come from the board itself. A page on another
+/// origin can still POST to 127.0.0.1 (the port is guessable), so the write
+/// routes reject any `Origin` that is not loopback. Requests without an Origin
+/// header are CLI/curl calls, not browsers.
+fn origin_is_local(headers: &HeaderMap) -> bool {
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    let Some(origin) = origin else {
+        return true;
+    };
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .unwrap_or(origin);
+    let host = rest.split('/').next().unwrap_or("");
+    is_loopback_name(host)
+}
+
+async fn favicon() -> impl IntoResponse {
+    // A blank icon: without one every page load logs a 404 in the console.
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect x=\"2\" y=\"3\" width=\"3\" height=\"10\" rx=\"1\" fill=\"%23888\"/><rect x=\"6.5\" y=\"3\" width=\"3\" height=\"6\" rx=\"1\" fill=\"%23888\"/><rect x=\"11\" y=\"3\" width=\"3\" height=\"8\" rx=\"1\" fill=\"%23888\"/></svg>",
+    )
+}
+
+async fn health(AxumState(st): AxumState<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if !host_is_local(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let state = st.collector.state();
     Json(json!({
         "ok": true,
         "app": "rex-board",
         "version": VERSION,
+        "schema": SCHEMA,
         "port": st.port,
         "refresh_ms": state.refresh_ms,
-        "hosts": state.hosts.iter().map(|h| json!({"host": h.host, "ok": h.ok})).collect::<Vec<_>>(),
+        "hosts": state.hosts.iter().map(|h| json!({
+            "host": h.host,
+            "display": h.display,
+            "ok": h.ok,
+            "cards": h.cards,
+            "latency_ms": h.latency_ms,
+            "scanned_at": h.scanned_at,
+            "error": h.error,
+        })).collect::<Vec<_>>(),
     }))
+    .into_response()
 }
 
 async fn api_state(AxumState(st): AxumState<AppState>, headers: HeaderMap) -> impl IntoResponse {
@@ -256,6 +342,71 @@ async fn api_state(AxumState(st): AxumState<AppState>, headers: HeaderMap) -> im
     }
     let state: BoardState = st.collector.state();
     Json(state).into_response()
+}
+
+/// GET /api/hosts → the aggregated host list.
+async fn api_hosts_get(
+    AxumState(st): AxumState<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !host_is_local(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let state = st.collector.state();
+    Json(json!({
+        "ok": true,
+        "hosts": state.hosts.iter().map(|h| h.host.clone()).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+/// POST /api/hosts?hosts=a,b — replace the host set live, without a restart.
+/// An empty list falls back to whatever `rex hosts` reports right now.
+async fn api_hosts_post(
+    AxumState(st): AxumState<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    body: String,
+) -> impl IntoResponse {
+    if !host_is_local(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !origin_is_local(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": "cross-origin request refused"})),
+        )
+            .into_response();
+    }
+    let json_body = serde_json::from_str::<Value>(&body).ok();
+    let raw = q
+        .get("hosts")
+        .cloned()
+        .or_else(|| {
+            json_body
+                .as_ref()
+                .and_then(|b| b.get("hosts"))
+                .and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Array(a) => Some(
+                        a.iter()
+                            .filter_map(|x| x.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ),
+                    _ => None,
+                })
+        })
+        .unwrap_or_default();
+    let mut hosts: Vec<String> = split_list(&raw);
+    if hosts.is_empty() {
+        hosts = collector::discover_hosts(&[]).await;
+    }
+    if !hosts.iter().any(|h| h == "local") {
+        hosts.insert(0, "local".to_string());
+    }
+    st.collector.set_hosts(hosts.clone());
+    Json(json!({ "ok": true, "hosts": hosts })).into_response()
 }
 
 /// GET /api/refresh → the current interval. POST /api/refresh?ms=5000 (or a
@@ -279,6 +430,13 @@ async fn api_refresh_post(
 ) -> impl IntoResponse {
     if !host_is_local(&headers) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if !origin_is_local(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": "cross-origin request refused"})),
+        )
+            .into_response();
     }
 
     // `ms=2000` is taken literally (milliseconds); `refresh=5s` is parsed as a
@@ -421,10 +579,38 @@ impl TinyClient {
 }
 
 async fn cmd_ensure(args: &[String]) -> i32 {
-    let port = port_flag(args);
+    let port = port_or_exit!(args);
 
-    // Already running and healthy? Nothing to do.
+    // Already running and healthy? Then the only thing left that can be
+    // changed without a restart is the rescan interval — and a caller that
+    // passed `--refresh` (a Rex action with `value=5s`, say) expects it to
+    // apply, not to be silently dropped because the server happened to be up.
     if probe(port).await.is_some() {
+        if let Some(raw) = flag(args, "--refresh") {
+            if !raw.trim().is_empty() {
+                match parse_refresh_ms(&raw) {
+                    Some(ms) => {
+                        let applied = match http_post(port, &format!("/api/refresh?ms={ms}")) {
+                            Some(body) => serde_json::from_str::<Value>(&body)
+                                .ok()
+                                .and_then(|v| v.get("refresh_ms").and_then(|x| x.as_u64()))
+                                .unwrap_or(ms),
+                            None => {
+                                eprintln!(
+                                    "rex-board: server is up on {port} but refused the refresh change"
+                                );
+                                return 1;
+                            }
+                        };
+                        eprintln!("rex-board: refresh is now {}", human_ms(applied));
+                    }
+                    None => {
+                        eprintln!("rex-board: bad refresh value {raw:?} (try 5s, 500ms, 2m, 1h)");
+                        return 2;
+                    }
+                }
+            }
+        }
         println!("{}", local_url(port));
         return 0;
     }
@@ -498,12 +684,29 @@ fn log_file() -> std::process::Stdio {
         std::env::temp_dir()
     };
     let path = dir.join("rex-board.log");
+    // Keep the log from growing forever: one rotation at 1 MiB, so the disk
+    // holds at most ~2 MiB. Cheap enough to check on every start.
+    rotate_log(&path, 1_048_576);
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
         .map(std::process::Stdio::from)
         .unwrap_or_else(|_| std::process::Stdio::null())
+}
+
+/// Rename `path` to `path.1` once it passes `limit` bytes, dropping the older
+/// `.1`. A missing file is fine; a failure here must never stop the server.
+fn rotate_log(path: &std::path::Path, limit: u64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() < limit {
+        return;
+    }
+    let backup = path.with_extension("log.1");
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::rename(path, &backup);
 }
 
 #[cfg(unix)]
@@ -538,7 +741,7 @@ fn detach(_cmd: &mut std::process::Command) -> std::io::Result<()> {
 }
 
 async fn cmd_status(args: &[String]) -> i32 {
-    let port = port_flag(args);
+    let port = port_or_exit!(args);
     match probe(port).await {
         Some(v) => {
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
@@ -554,13 +757,20 @@ async fn cmd_status(args: &[String]) -> i32 {
 // ─── refresh (change the rescan interval on a running server) ─────────────
 
 fn http_post(port: u16, path: &str) -> Option<String> {
+    http_post_body(port, path, None)
+}
+
+/// POST with an optional JSON body (used by `/api/hosts`).
+fn http_post_body(port: u16, path: &str, body: Option<&str>) -> Option<String> {
     use std::io::{Read, Write as _};
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream =
         std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let body = body.unwrap_or("");
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\nUser-Agent: rex-board/{VERSION}\r\n\r\n"
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: rex-board/{VERSION}\r\n\r\n{body}",
+        body.len()
     );
     stream.write_all(req.as_bytes()).ok()?;
     let mut buf = String::new();
@@ -589,7 +799,7 @@ fn positionals(args: &[String]) -> Vec<&str> {
 }
 
 async fn cmd_refresh(args: &[String]) -> i32 {
-    let port = port_flag(args);
+    let port = port_or_exit!(args);
     let positional = positionals(args);
 
     if positional.is_empty() {
@@ -639,15 +849,82 @@ async fn cmd_refresh(args: &[String]) -> i32 {
     }
 }
 
+/// Render a millisecond interval the way it was probably typed: `500ms`,
+/// `5s`, `1.5s`, `2m`, `1m30s`, `1h`. Used by `rex-board refresh` and by the
+/// one-line note `ensure --refresh` prints when it changes a running server.
 fn human_ms(ms: u64) -> String {
-    if ms.is_multiple_of(60_000) {
-        format!("{}m", ms / 60_000)
-    } else if ms.is_multiple_of(1000) {
-        format!("{}s", ms / 1000)
-    } else if ms < 1000 {
-        format!("{ms}ms")
-    } else {
-        format!("{:.1}s", ms as f64 / 1000.0)
+    if ms == 0 {
+        return "0s".to_string();
+    }
+    if ms.is_multiple_of(3_600_000) {
+        return format!("{}h", ms / 3_600_000);
+    }
+    let (minutes, rest) = (ms / 60_000, ms % 60_000);
+    let mut out = String::new();
+    if minutes > 0 {
+        out.push_str(&format!("{minutes}m"));
+    }
+    if rest > 0 {
+        if rest.is_multiple_of(1000) {
+            out.push_str(&format!("{}s", rest / 1000));
+        } else if minutes > 0 || rest >= 1000 {
+            out.push_str(&format!("{:.1}s", rest as f64 / 1000.0));
+        } else {
+            out.push_str(&format!("{rest}ms"));
+        }
+    }
+    out
+}
+
+// ─── cards / hosts (the small CLI handles the Rex actions use) ────────────
+
+/// `rex-board cards` — the live cards, one JSON array, so a Rex action can
+/// offer them in a picker without knowing the state file format.
+async fn cmd_cards(args: &[String]) -> i32 {
+    let port = port_or_exit!(args);
+    let Some(body) = reqwest_lite()
+        .get(&format!("http://127.0.0.1:{port}/api/state"))
+        .await
+    else {
+        eprintln!("rex-board: no board server on port {port}");
+        return 1;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+        eprintln!("rex-board: unexpected reply from the server");
+        return 1;
+    };
+    let cards = v.get("cards").cloned().unwrap_or_else(|| json!([]));
+    println!("{}", cards);
+    0
+}
+
+/// `rex-board hosts` — read the aggregated hosts, or replace them live:
+/// `rex-board hosts local,remote-vm` takes effect without a restart.
+async fn cmd_hosts(args: &[String]) -> i32 {
+    let port = port_or_exit!(args);
+    let positional = positionals(args);
+    if positional.is_empty() {
+        let Some(body) = reqwest_lite()
+            .get(&format!("http://127.0.0.1:{port}/api/hosts"))
+            .await
+        else {
+            eprintln!("rex-board: no board server on port {port}");
+            return 1;
+        };
+        println!("{body}");
+        return 0;
+    }
+    let wanted = positional.join(",");
+    let payload = json!({ "hosts": wanted }).to_string();
+    match http_post_body(port, "/api/hosts", Some(&payload)) {
+        Some(body) => {
+            println!("{body}");
+            0
+        }
+        None => {
+            eprintln!("rex-board: no board server on port {port}");
+            1
+        }
     }
 }
 
@@ -678,7 +955,7 @@ impl Drop for ScreenGuard {
 }
 
 async fn cmd_panel(args: &[String]) -> i32 {
-    let port = port_flag(args);
+    let port = port_or_exit!(args);
     let once = args.iter().any(|a| a == "--once");
 
     // Make sure there is something to draw from.
@@ -731,6 +1008,20 @@ async fn run_panel_loop(port: u16) -> i32 {
     let mut sigterm = signal(SignalKind::terminate()).ok();
     let mut sigwinch = signal(SignalKind::window_change()).ok();
 
+    // Keys: q/Ctrl-C quits, r rescans now, f cycles the host filter, space
+    // pauses the refreshes. Only when stdin is a terminal; piped input is
+    // ignored so `panel --once | head` keeps working.
+    let mut keys = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        panel::EnterKeys::enable();
+        Some(tokio::io::BufReader::new(tokio::io::stdin()))
+    } else {
+        None
+    };
+    let mut key_buf = [0u8; 32];
+    // Host filter: None = all hosts, Some(host) = only that host.
+    let mut host_only: Option<String> = None;
+    let mut paused = false;
+
     let guard = ScreenGuard::enter();
     let mut size = panel::term_size();
     // How often the panel re-reads `/api/state`. A short beat keeps the
@@ -747,8 +1038,50 @@ async fn run_panel_loop(port: u16) -> i32 {
     let mut last_frame = String::new();
     let mut anim = panel::Animated::default();
 
+    // A paused panel keeps drawing the frame it has, so the spinner stops but
+    // the layout stays readable.
     loop {
+        let read_key = async {
+            match keys.as_mut() {
+                Some(r) => {
+                    use tokio::io::AsyncReadExt;
+                    match r.read(&mut key_buf).await {
+                        Ok(n) if n > 0 => Some(key_buf[n - 1] as char),
+                        _ => std::future::pending().await,
+                    }
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
+            key = read_key => {
+                match key {
+                    Some('q') | Some('Q') | Some('\u{3}') => break,
+                    Some('r') | Some('R') => {
+                        // Drop the cached state so the next frame repaints as
+                        // soon as the fetch returns, and poll right away.
+                        next_poll = tokio::time::Instant::now();
+                        paused = false;
+                    }
+                    Some(' ') => paused = !paused,
+                    Some('f') | Some('F') => {
+                        let hosts: Vec<String> = last
+                            .as_ref()
+                            .map(|st| st.hosts.iter().map(|h| h.host.clone()).collect())
+                            .unwrap_or_default();
+                        host_only = match (&host_only, hosts.len()) {
+                            (None, 0) => None,
+                            (None, _) => Some(hosts[0].clone()),
+                            (Some(cur), _) => match hosts.iter().position(|h| h == cur) {
+                                Some(i) if i + 1 < hosts.len() => Some(hosts[i + 1].clone()),
+                                _ => None,
+                            },
+                        };
+                        next_tick = tokio::time::Instant::now();
+                    }
+                    _ => {}
+                }
+            }
             _ = sigint.recv() => break,
             _ = async {
                 match sigterm.as_mut() {
@@ -769,6 +1102,10 @@ async fn run_panel_loop(port: u16) -> i32 {
                 resize(&mut size, &mut last_frame);
             }
             _ = tokio::time::sleep_until(next_poll) => {
+                if paused {
+                    next_poll = tokio::time::Instant::now() + Duration::from_millis(beat_ms);
+                    continue;
+                }
                 if let Some(st) = fetch_state(port).await {
                     // Follow the server's refresh interval: never poll faster
                     // than it scans, and keep the displayed ages moving.
@@ -792,7 +1129,18 @@ async fn run_panel_loop(port: u16) -> i32 {
         // `render_frame` carries the card set across frames: new cards and
         // cards that changed lane flash once, and the working spinner ticks.
         let (w, h) = size;
-        let frame = match &last {
+        // The host filter applies to the state handed to the renderer, so the
+        // panel shows exactly the lanes of the chosen host.
+        let filtered: Option<BoardState> = last.as_ref().map(|st| {
+            let mut st = st.clone();
+            if let Some(host) = &host_only {
+                st.cards.retain(|c| &c.host == host);
+                st.hosts.retain(|h| &h.host == host);
+            }
+            st.paused = paused;
+            st
+        });
+        let frame = match &filtered {
             Some(st) => panel::render_frame(st, w, h, &mut anim),
             None => format!("  Connecting to rex-board on port {port}…"),
         };
@@ -841,7 +1189,7 @@ fn bin_path() -> String {
 }
 
 async fn cmd_install(args: &[String]) -> i32 {
-    let port = port_flag(args);
+    let port = port_or_exit!(args);
     let Some(dir) = rex_config_dir() else {
         eprintln!("rex-board: cannot find HOME to locate the Rex config directory");
         return 1;
@@ -1009,7 +1357,7 @@ async fn cmd_uninstall(args: &[String]) -> i32 {
         eprintln!("rex-board: the files are gone, but the Rex config did not reload");
         return 1;
     }
-    let port = port_flag(args);
+    let port = port_or_exit!(args);
     if probe(port).await.is_some() {
         println!(
             "note: the board server is still running on port {port} (quit it with: pkill -f 'rex-board serve')"
@@ -1017,4 +1365,97 @@ async fn cmd_uninstall(args: &[String]) -> i32 {
     }
     let _ = std::io::stdout().flush();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn flags_accept_both_spellings() {
+        assert_eq!(
+            flag(&v(&["--port", "5000"]), "--port").as_deref(),
+            Some("5000")
+        );
+        assert_eq!(
+            flag(&v(&["--port=5000"]), "--port").as_deref(),
+            Some("5000")
+        );
+        assert_eq!(flag(&v(&["--port"]), "--port"), None);
+        assert_eq!(flag(&v(&[]), "--port"), None);
+    }
+
+    #[test]
+    fn positionals_skip_flags_and_their_values() {
+        assert_eq!(positionals(&v(&["5s", "--port", "4737"])), vec!["5s"]);
+        assert_eq!(positionals(&v(&["--port=4737", "10s"])), vec!["10s"]);
+        assert_eq!(positionals(&v(&["--once"])), Vec::<&str>::new());
+        assert_eq!(
+            positionals(&v(&["local", "remote-vm"])),
+            vec!["local", "remote-vm"]
+        );
+    }
+
+    #[test]
+    fn human_ms_reads_like_the_input() {
+        assert_eq!(human_ms(500), "500ms");
+        assert_eq!(human_ms(5_000), "5s");
+        assert_eq!(human_ms(150_000), "2m30s");
+        assert_eq!(human_ms(90_000), "1m30s");
+        assert_eq!(human_ms(3_600_000), "1h");
+        assert_eq!(human_ms(60_000), "1m");
+        assert_eq!(human_ms(1_500), "1.5s");
+    }
+
+    #[test]
+    fn split_list_trims_and_drops_empties() {
+        assert_eq!(split_list(" a , b ,, "), vec!["a", "b"]);
+        assert!(split_list("").is_empty());
+        assert!(split_list("  ,  ").is_empty());
+    }
+
+    #[test]
+    fn bad_ports_are_an_error_not_a_silent_default() {
+        assert_eq!(port_flag(&v(&[])).unwrap(), DEFAULT_PORT);
+        assert_eq!(port_flag(&v(&["--port", "8080"])).unwrap(), 8080);
+        assert!(port_flag(&v(&["--port", "0"])).is_err());
+        assert!(
+            port_flag(&v(&["--port", "70000"])).is_err(),
+            "overflows u16"
+        );
+        assert!(port_flag(&v(&["--port", "abc"])).is_err());
+        assert!(port_flag(&v(&["--port", "-1"])).is_err());
+    }
+
+    #[test]
+    fn host_and_origin_checks_only_let_loopback_through() {
+        use axum::http::{HeaderMap, HeaderValue};
+        let mut h = HeaderMap::new();
+        assert!(host_is_local(&h), "no Host header is not a browser");
+        assert!(origin_is_local(&h), "no Origin header is not a browser");
+        for good in ["127.0.0.1:4737", "localhost:4737", "[::1]:4737"] {
+            h.insert("host", HeaderValue::from_str(good).unwrap());
+            assert!(host_is_local(&h), "host {good}");
+        }
+        for bad in ["evil.example", "127.0.0.1.evil.example", "0.0.0.0:4737"] {
+            h.insert("host", HeaderValue::from_str(bad).unwrap());
+            assert!(!host_is_local(&h), "host {bad}");
+        }
+        for good in [
+            "http://127.0.0.1:4737",
+            "http://localhost:4737",
+            "https://[::1]",
+        ] {
+            h.insert("origin", HeaderValue::from_str(good).unwrap());
+            assert!(origin_is_local(&h), "origin {good}");
+        }
+        for bad in ["http://evil.example", "null", "https://evil.example:4737"] {
+            h.insert("origin", HeaderValue::from_str(bad).unwrap());
+            assert!(!origin_is_local(&h), "origin {bad}");
+        }
+    }
 }

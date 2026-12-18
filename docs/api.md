@@ -2,7 +2,13 @@
 
 Bound to `127.0.0.1` only (default port `4737`). Every `/api/*` route returns
 `403` when the request's `Host` header is not loopback — this defeats DNS
-rebinding, since the listener itself is already local.
+rebinding, since the listener itself is already local. Write routes (`POST
+/api/refresh`, `POST /api/hosts`) additionally refuse a cross-origin `Origin`
+header: a page on another site can still POST to a local port, and the port is
+guessable.
+
+Every payload carries `"schema": 1` — the shape version, bumped when a field
+changes meaning so an open tab or an installed action can notice it is stale.
 
 ## `GET /`
 
@@ -18,14 +24,20 @@ Used by `rex-board ensure` / `status` / `panel` to detect a running server.
   "ok": true,
   "app": "rex-board",
   "version": "0.1.0",
+  "schema": 1,
   "port": 4737,
   "refresh_ms": 15000,
   "hosts": [
-    { "host": "local", "ok": true },
-    { "host": "remote-vm", "ok": true }
+    { "host": "local", "display": "本机", "ok": true, "cards": 2,
+      "latency_ms": 29, "scanned_at": 1730000000000, "error": null },
+    { "host": "remote-vm", "display": "remote-vm", "ok": true, "cards": 6,
+      "latency_ms": 470, "scanned_at": 1730000000000, "error": null }
   ]
 }
 ```
+
+The per-host entries carry latency, card count and the last error, so this one
+call is also the diagnostics endpoint.
 
 `app` is the identity check — anything else on the port is not treated as a
 board.
@@ -36,6 +48,7 @@ The whole board: hosts, cards and the current refresh interval.
 
 ```json
 {
+  "schema": 1,
   "generated_at": 1730000000000,
   "refresh_ms": 15000,
   "hosts": [
@@ -94,6 +107,28 @@ Field notes:
 Cards are sorted by lane order (`working`, `needs`, `failed`, `done`,
 `unknown`), then newest report first, then session name.
 
+## `GET /api/hosts`
+
+```json
+{ "ok": true, "hosts": ["local", "remote-vm"] }
+```
+
+## `POST /api/hosts`
+
+Replaces the aggregated host set live, without a restart. Accepts
+`?hosts=local,remote-vm`, a JSON body `{"hosts": "local,remote-vm"}` or
+`{"hosts": ["local", "remote-vm"]}`. An empty list re-discovers hosts from
+`rex hosts --json`. `local` is always kept. A removed host stops its scanner and
+event watcher; a host that stays keeps its cards, so its lanes do not blink.
+
+```json
+{ "ok": true, "hosts": ["local", "remote-vm"] }
+```
+
+## `GET /favicon.ico`
+
+A tiny inline SVG, so page loads do not log a 404 in the console.
+
 ## `GET /api/events`
 
 Server-Sent Events. Each message is a complete `BoardState` JSON object, so a
@@ -122,7 +157,7 @@ Values are clamped to 500ms–1h.
 Accepted forms (pick one):
 
 - `?ms=2000` — literal milliseconds
-- `?refresh=5s` — human value (`500ms`, `5s`, `2.5s`, `2m`, or bare seconds)
+- `?refresh=5s` — human value (`500ms`, `5s`, `2.5s`, `2m`, `1h`, or bare seconds)
 - JSON body `{"ms": 2000}` or `{"refresh": "5s"}`
 
 ```json
@@ -143,5 +178,5 @@ displayed interval without a reload.
 | Status | When |
 | --- | --- |
 | `400` | Unparseable refresh value |
-| `403` | Non-loopback `Host` header on an `/api/*` route |
+| `403` | Non-loopback `Host` header on any `/api/*` route, or a cross-origin `Origin` on a write route |
 | `404` | Any other path |

@@ -12,7 +12,7 @@ whatever is running right now and reports what it sees.
 │ ● Working  7      ● Needs you  0   ● Failed  0   ● Done  2          ● Unknown  0              │
 │ ┌───────────────────┐                                                                          │
 │ │ ⬢ quick-terminal │                                                                          │
-│ │ ~/Developer/github│                                                                          │
+│ │ ~/code/rex-board │                                                                          │
 │ │ quick-terminal 本机│                                                                          │
 │ │ ◔ Working     7m ago│                                                                        │
 │ └───────────────────┘                                                                          │
@@ -33,7 +33,7 @@ or `$REX_CONFIG_DIR`), appends a marked `require("rex_board")` block to
 hand-written lines alone. `rex-board uninstall` removes both again — including
 a half-written block that is missing its end marker.
 
-After installing, three Rex actions exist:
+After installing, five Rex actions exist:
 
 | Action | What it does |
 | --- | --- |
@@ -41,6 +41,7 @@ After installing, three Rex actions exist:
 | `board_tab` | Opens a new tab in the current session running `rex-board panel` (optional `value=5s` sets the scan interval) |
 | `board_url` | Starts the server, copies its address to the clipboard and shows it |
 | `board_refresh` | Prompts for or sets the rescan interval (`rex do board_refresh value=5s`) |
+| `board_focus` | Picks a live agent and focuses the Rex session/pane it runs in (`rex do board_focus value=<session_id|block_id>`) |
 
 They are also in the command palette under **Agent Board**.
 
@@ -51,14 +52,21 @@ rex-board serve      [--port N] [--hosts a,b] [--extra-agents name,...] [--refre
 rex-board ensure     [--port N] [--refresh VALUE]     # background start, prints URL
 rex-board panel      [--port N] [--once]              # terminal view; --once = one frame
 rex-board refresh    [VALUE]                          # read/change the interval on a live server
+rex-board hosts      [a,b]                            # read/replace the aggregated hosts, live
+rex-board cards      [--port N]                       # print the live cards as JSON
 rex-board install    [--port N]
 rex-board uninstall
 rex-board status
 ```
 
-`--refresh` accepts `500ms`, `5s`, `2.5s`, `2m` or a bare number of seconds.
-It is clamped to 500ms–1h; the default is 15s. The interval only paces the
-safety-net rescan — event pushes still land within a few hundred milliseconds.
+`--poll` is a compatibility alias for `--refresh` (seconds). `--refresh` accepts
+`500ms`, `5s`, `2.5s`, `2m`, `1h` or a bare number of seconds. It is clamped to
+500ms–1h; the default is 15s. The interval only paces
+the safety-net rescan — event pushes still land within a few hundred
+milliseconds. A bad `--port` is an error (exit 2), not a silent fallback.
+
+The terminal panel takes keys: `q` quits, `r` rescans right now, `f` cycles the
+host filter, space pauses the refreshes.
 
 ### Environment
 
@@ -89,6 +97,12 @@ rex do <snapshot.lua> ────┘                        │                
 - **Multi-host**: `local` plus every host in `rex hosts --json` (e.g. an
   `ssh://` host). Each host has its own scanner and event watcher, so one
   unreachable machine shows as an error strip instead of emptying the board.
+  The set can be replaced without a restart (`rex-board hosts`,
+  `POST /api/hosts`). A host that stops answering keeps its cards for two
+  minutes and then drops them, so stale agents do not linger.
+- **Logs**: the background server writes to `~/Library/Logs/rex-board.log`
+  (or `$TMPDIR`), rotates once at 1 MiB, and thins identical scan results so a
+  failing host cannot flood it.
 - **No database**. The state lives in one `RwLock<BoardState>`; the browser and
   the terminal panel render the same JSON, which is why they always agree.
 

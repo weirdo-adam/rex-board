@@ -86,7 +86,13 @@ long text wraps, and the footer grows onto extra lines when it has to.
 
 If a Ctrl-C left the terminal in a strange state, `reset` restores it. The panel
 uses a `ScreenGuard` that restores on normal exit and on panics, so this should
-not happen.
+not happen. Key handling (`q`/`r`/`f`/space) also restores the tty mode on drop;
+if stdin is not a terminal the panel simply ignores keys, so `panel --once | head`
+still works.
+
+A pane that cannot fit every card says how many are left (`… 还有 N 张`) and
+points at the full-screen board. Press `f` to cycle hosts if the missing cards
+are on another machine.
 
 ## Screenshots hang
 
@@ -98,6 +104,17 @@ connection never goes idle. Use `--timeout=N` instead (see `AGENTS.md`).
 - `rex-board refresh` reports `no board server on port N` — nothing is running,
   or it is on another port (`--port`).
 - The value is clamped to 500ms–1h; `rex-board refresh 1ms` reports `500ms`.
+  `h` is accepted (`1h`), and changing the interval on a running server takes
+  effect at once — the sleeping scanners are woken, so you do not wait out the
+  old interval.
+- `rex-board ensure --refresh 9s` also applies to an already-running server
+  (it POSTs `/api/refresh`), so a Rex action passing `value=` is never silently
+  ignored.
+- A host that stops answering keeps its last cards for two minutes, then
+  clears them; the error strip stays as long as the failure does.
+- The background log lives at `~/Library/Logs/rex-board.log` (else `$TMPDIR`),
+  rotates once at 1 MiB, and identical scan results are thinned to one line a
+  minute (failures every five) so a broken host cannot flood it.
 - The interval only paces the **safety-net rescan**. Status changes still arrive
   immediately over `rex events`, so a slow interval does not make the board feel
   slow — only a missed event takes that long to heal.
@@ -110,6 +127,13 @@ Stop it with `pkill -f "rex-board serve"`.
 
 ## Port 4737 is taken
 
-`--port N` (or `REX_BOARD_PORT`) on `serve`, `ensure`, `panel`, `refresh`, and
-`install`. `install` bakes the chosen port into the action module, so re-run
-`install --port N` after changing it.
+`--port N` (or `REX_BOARD_PORT`) on `serve`, `ensure`, `panel`, `refresh`,
+`hosts`, `cards` and `install`. A value outside 1–65535 is refused with exit 2
+instead of silently binding 4737. `install` bakes the chosen port into the action
+module, so re-run `install --port N` after changing it.
+
+## Adding or removing a host without a restart
+
+`rex-board hosts local,remote-vm` (or `POST /api/hosts`) replaces the aggregated
+set live; an empty list re-discovers it from `rex hosts --json`. A removed host's
+scanner and event watcher stop, and a host that stays keeps its cards.

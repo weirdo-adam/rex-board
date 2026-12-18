@@ -31,10 +31,18 @@ Per host, two tasks:
    attaches, and reports for each terminal block: the block's program status
    records plus the foreground process (`argv0`, `name`, `cwd`).
 
-The loop re-reads `poll_ms` each iteration, so `set_refresh_ms` (from
-`rex-board refresh`, the refresh popup, or `POST /api/refresh`) takes effect
-without a restart. The event stream is restarted after 3s if it ends; the refresh
-timer is the safety net for missed events.
+The loop re-reads `poll_ms` each iteration, and `set_refresh_ms` (from
+`rex-board refresh`, the refresh popup, or `POST /api/refresh`) wakes every
+sleeping scanner through a `Notify`, so a new interval applies at once instead
+of after the old one elapses. The event stream is restarted after 3s if it ends;
+the refresh timer is the safety net for missed events.
+
+The host set lives in one growable list of runtime cells. `set_hosts` (from
+`POST /api/hosts` or `rex-board hosts`) adds and removes entries live: a new host
+starts its scanner immediately, a removed host's scanner and watcher notice on
+their next check and exit, and a host that stays keeps its cards. Logging is
+rate-limited per host: identical successes print at most once a minute, failures
+and stream restarts once every five minutes, and a changed message always prints.
 
 After each scan the host's runtime cell is updated and `republish()` rebuilds the
 whole `BoardState`, sorts cards, stores it, and broadcasts the JSON to every SSE
@@ -42,7 +50,10 @@ subscriber. If a client keeps up, it gets the same JSON on the wire; if it lags,
 it gets the newest snapshot instead (`broadcast` lag handling in `api_events`).
 
 A host that fails keeps its error string and is reported with `ok: false`, so
-the board shows an error strip rather than silently dropping that machine.
+the board shows an error strip rather than silently dropping that machine. Its
+last cards stay for `STALE_GRACE_MS` (two minutes) so a reconnect blip does not
+empty a lane, and are then dropped — a live board must not keep showing agents
+that may be gone.
 
 ## Model (`src/model.rs`)
 
@@ -60,12 +71,13 @@ the board shows an error strip rather than silently dropping that machine.
 - **Host keys.** The home server has an empty label in `rex hosts --json`; the
   internal key is `local` and the display name is `本机`.
 - **Refresh parsing.** `parse_refresh_ms` accepts `500ms`, `5s`, `2.5s`, `2m`,
-  or a bare number of seconds, clamped to 500ms–1h.
+  `1h` or a bare number of seconds, clamped to 500ms–1h.
 
 ## HTTP layer (`src/main.rs`)
 
-`axum` with five routes; anything else is 404. All `/api/*` responses reject a
-non-loopback `Host` header. See [api.md](api.md).
+`axum` with the routes in [api.md](api.md); anything else is 404. Every `/api/*`
+response rejects a non-loopback `Host` header, and the write routes also reject a
+cross-origin `Origin`. `schema: 1` rides on every payload. See [api.md](api.md).
 
 SSE reframes the broadcast into a channel with capacity 8. A slow reader drops
 the oldest items and receives the current snapshot on the next recv — the board
@@ -100,6 +112,11 @@ Pure functions, no I/O, no dependencies:
 state, `/api/state` polled on the refresh interval's beat, and a `ScreenGuard`
 that restores the terminal on every exit path including panics.
 
+Keys (stdin is put in non-canonical, no-echo mode and restored on drop): `q`
+quits, `r` polls right now, `f` cycles the host filter (applied to the state
+before rendering, so the panel shows exactly that host's lanes), space pauses the
+refreshes and holds the spinner. The footer lists the keys.
+
 ## Actions and install (`src/rex_board.lua`, `main.rs`)
 
 `rex-board install`:
@@ -126,12 +143,19 @@ The actions call the binary rather than reimplementing collection:
   palette or a key, it first reads the current interval and prompts with
   `rex.ui.input`, then confirms the applied value with `rex.ui.pick`. From the
   CLI an empty argument just reports the current interval, as before.
+- `board_focus` — `rex-board cards`, then `rex.session.focus_block` on the
+  chosen card's `session_id` / `block_id`. With no `value` the palette lists the
+  cards that report a session; `value=<session_id|block_id>` jumps straight there.
 
 ## Frontend (`src/web/index.html`)
 
 One file: design tokens, markup, and one IIFE. State arrives over SSE; the first
 paint comes from a plain `GET /api/state` so the board is never blank while the
-stream warms up. Relative times are re-rendered every 10s if no event arrived.
+stream warms up. There is exactly one `EventSource` for the life of the page: a
+reconnect timer is cleared before it is re-armed and the old source is closed
+first, so a flapping server cannot stack connections. Changing the refresh
+interval does not reconnect — the server pushes the new value on the stream.
+Relative times are re-rendered every 10s if no event arrived.
 
 Theme resolves to `data-theme="light" | "dark"` on `<html>`. A tiny inline script
 in `<head>` sets it before first paint from `localStorage["rex-board-theme"]`

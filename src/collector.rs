@@ -11,7 +11,7 @@
 //! Nothing is persisted: the state lives in memory and the board always
 //! answers from the newest snapshot.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -154,18 +154,43 @@ struct HostRuntime {
     ok: bool,
     error: Option<String>,
     latency_ms: u64,
+    /// When the last successful scan finished; 0 before the first one.
     scanned_at: u64,
+    /// A host that stops answering keeps its last cards for this long so a
+    /// reconnect blip does not empty a lane, then they are dropped: a board
+    /// that shows live state must not keep showing agents that may be gone.
+    last_ok_at: u64,
+}
+
+/// How long a failed host keeps showing its last snapshot.
+const STALE_GRACE_MS: u64 = 120_000;
+
+fn new_runtime(key: String) -> HostRuntime {
+    HostRuntime {
+        key,
+        cards: Vec::new(),
+        ok: false,
+        error: None,
+        latency_ms: 0,
+        scanned_at: 0,
+        last_ok_at: 0,
+    }
 }
 
 pub struct Collector {
-    hosts: Vec<String>,
     matcher: Arc<AgentMatcher>,
     /// How often each host is rescanned to heal a missed event. Read on every
     /// loop iteration so `set_refresh_ms` takes effect without a restart.
     poll_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Wakes every sleeping scanner so a new interval (or a removed host) is
+    /// noticed at once instead of after the old interval elapses.
+    wake: Arc<tokio::sync::Notify>,
     state: Arc<RwLock<BoardState>>,
     tx: broadcast::Sender<String>,
-    rtx: Vec<Arc<RwLock<HostRuntime>>>,
+    /// One entry per aggregated host. Grows and shrinks when the host set
+    /// changes live; each scanner holds its own entry and exits when it is
+    /// removed from this list.
+    rtx: Arc<RwLock<Vec<Arc<RwLock<HostRuntime>>>>>,
 }
 
 impl Collector {
@@ -175,32 +200,21 @@ impl Collector {
         refresh_ms: u64,
         tx: broadcast::Sender<String>,
     ) -> Arc<Self> {
-        let rtx = hosts
+        let rtx: Vec<Arc<RwLock<HostRuntime>>> = hosts
             .iter()
-            .map(|h| {
-                Arc::new(RwLock::new(HostRuntime {
-                    key: host_key(h),
-                    cards: Vec::new(),
-                    ok: false,
-                    error: None,
-                    latency_ms: 0,
-                    scanned_at: 0,
-                }))
-            })
+            .map(|h| Arc::new(RwLock::new(new_runtime(host_key(h)))))
             .collect();
         let refresh_ms = clamp_refresh_ms(refresh_ms);
-        let initial = BoardState {
-            refresh_ms,
-            ..Default::default()
-        };
-        Arc::new(Self {
-            hosts,
+        let me = Arc::new(Self {
             matcher: Arc::new(AgentMatcher::new(extra_agents)),
             poll_ms: Arc::new(std::sync::atomic::AtomicU64::new(refresh_ms)),
-            state: Arc::new(RwLock::new(initial)),
+            wake: Arc::new(tokio::sync::Notify::new()),
+            state: Arc::new(RwLock::new(BoardState::default())),
             tx,
-            rtx,
-        })
+            rtx: Arc::new(RwLock::new(rtx)),
+        });
+        me.set_refresh_ms(refresh_ms);
+        me
     }
 
     pub fn state(&self) -> BoardState {
@@ -212,53 +226,113 @@ impl Collector {
     }
 
     /// Change the rescan interval for every host, now and on later ticks, and
-    /// push the new value to connected clients.
+    /// push the new value to connected clients. Sleeping scanners are woken so
+    /// the new interval applies immediately rather than after the old one.
     pub fn set_refresh_ms(&self, ms: u64) -> u64 {
         let ms = clamp_refresh_ms(ms);
         self.poll_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
         self.state.write().unwrap().refresh_ms = ms;
+        self.wake.notify_waiters();
         self.republish();
         ms
     }
 
+    /// Replace the aggregated host set live. New hosts start scanning at once,
+    /// removed hosts stop and leave the board, and a host that stays keeps its
+    /// cards so its lanes do not blink.
+    pub fn set_hosts(self: &Arc<Self>, hosts: Vec<String>) {
+        let mut seen = HashSet::new();
+        let wanted: Vec<String> = hosts
+            .iter()
+            .map(|h| host_key(h))
+            .filter(|h| seen.insert(h.clone()))
+            .collect();
+
+        {
+            let mut list = self.rtx.write().unwrap();
+            list.retain(|rt| wanted.contains(&rt.read().unwrap().key));
+        }
+        for key in wanted {
+            let mut list = self.rtx.write().unwrap();
+            if list.iter().any(|rt| rt.read().unwrap().key == key) {
+                continue;
+            }
+            let rt = Arc::new(RwLock::new(new_runtime(key.clone())));
+            list.push(Arc::clone(&rt));
+            drop(list);
+            self.start_host(key, rt);
+        }
+        self.wake.notify_waiters();
+        self.republish();
+    }
+
+    fn start_host(self: &Arc<Self>, key: String, rt: Arc<RwLock<HostRuntime>>) {
+        let me = Arc::clone(self);
+        tokio::spawn(async move { me.scan_loop(key, rt).await });
+    }
+
     /// Start one scanner + one event watcher per host and return immediately.
     pub fn spawn(self: &Arc<Self>) {
-        for (idx, host) in self.hosts.clone().into_iter().enumerate() {
-            let me = Arc::clone(self);
-            let rt = Arc::clone(&self.rtx[idx]);
-            tokio::spawn(async move { me.scan_loop(host, rt).await });
+        let entries: Vec<(String, Arc<RwLock<HostRuntime>>)> = {
+            let list = self.rtx.read().unwrap();
+            list.iter()
+                .map(|rt| (rt.read().unwrap().key.clone(), Arc::clone(rt)))
+                .collect()
+        };
+        for (key, rt) in entries {
+            self.start_host(key, rt);
         }
     }
 
-    async fn scan_loop(self: Arc<Self>, host: String, rt: Arc<RwLock<HostRuntime>>) {
+    async fn scan_loop(self: Arc<Self>, key: String, rt: Arc<RwLock<HostRuntime>>) {
+        // The CLI host argument: `local` means "no -S flag".
+        let host_arg = if key == "local" {
+            "local".to_string()
+        } else {
+            key.clone()
+        };
         let (trig_tx, mut trig_rx) = mpsc::channel::<()>(8);
 
-        // Watcher: turns a Rex event stream into "rescan soon" triggers.
+        // Watcher: turns a Rex event stream into "rescan soon" triggers. It is
+        // tied to this scanner's lifetime by the same `alive` check, so a host
+        // removed from the board stops its stream too.
         {
-            let host = host.clone();
+            let host = host_arg.clone();
             let trig_tx = trig_tx.clone();
+            let me = Arc::clone(&self);
+            let rt = Arc::clone(&rt);
+            let key = key.clone();
             tokio::spawn(async move {
                 loop {
+                    if !me.host_alive(&rt) {
+                        return;
+                    }
                     let res = watch_events(&host, trig_tx.clone()).await;
-                    eprintln!("[watch {}] stream ended: {:?}", display_host(&host), res);
+                    me.log(
+                        &host,
+                        false,
+                        &format!("watch {key} ended"),
+                        format!("[watch {key}] stream ended: {res:?}"),
+                    );
                     tokio::time::sleep(Duration::from_secs(3)).await;
                 }
             });
         }
 
-        // The first scan runs immediately; after that, sleep until the next
-        // timer tick or event burst. The sleep is recomputed each round, so a
-        // changed refresh interval takes effect without restarting the loop.
         let mut first = true;
-
         loop {
+            if !self.host_alive(&rt) {
+                return;
+            }
             if first {
                 first = false;
             } else {
                 let wait = Duration::from_millis(self.refresh_ms());
-                // Wait for a reason to scan: the timer, or an event burst.
+                // Wait for a reason to scan: the timer, an event burst, or a
+                // refresh/host change that should take effect right now.
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
+                    _ = self.wake.notified() => {}
                     _ = trig_rx.recv() => {
                         tokio::time::sleep(Duration::from_millis(120)).await;
                         while trig_rx.try_recv().is_ok() {}
@@ -267,46 +341,90 @@ impl Collector {
             }
 
             let started = Instant::now();
-            let result = snapshot(&host, Arc::clone(&self.matcher)).await;
+            let result = snapshot(&host_arg, Arc::clone(&self.matcher)).await;
             let latency = started.elapsed().as_millis() as u64;
+            if !self.host_alive(&rt) {
+                return; // removed while the scan was in flight
+            }
 
             match result {
                 Ok(cards) => {
-                    eprintln!(
-                        "[scan {}] {} agent(s) in {}ms",
-                        display_host(&host),
-                        cards.len(),
-                        latency
+                    self.log(
+                        &host_arg,
+                        true,
+                        &format!("scan {key} ok"),
+                        format!("[scan {key}] {} agent(s) in {latency}ms", cards.len()),
                     );
-                    {
-                        let mut w = rt.write().unwrap();
-                        w.cards = cards;
-                        w.ok = true;
-                        w.error = None;
-                        w.latency_ms = latency;
-                        w.scanned_at = now_ms();
-                    }
+                    let mut w = rt.write().unwrap();
+                    w.cards = cards;
+                    w.ok = true;
+                    w.error = None;
+                    w.latency_ms = latency;
+                    w.scanned_at = now_ms();
+                    w.last_ok_at = w.scanned_at;
                 }
                 Err(err) => {
-                    eprintln!(
-                        "[scan {}] failed in {}ms: {}",
-                        display_host(&host),
-                        latency,
-                        err
+                    self.log(
+                        &host_arg,
+                        false,
+                        &format!("scan {key} failed: {err}"),
+                        format!("[scan {key}] failed in {latency}ms: {err}"),
                     );
+                    let now = now_ms();
                     let mut w = rt.write().unwrap();
                     w.ok = false;
                     w.error = Some(err);
+                    w.scanned_at = now;
+                    // Keep the last snapshot for a grace period, then let it
+                    // go: stale agents must not linger on a live board forever.
+                    if now.saturating_sub(w.last_ok_at) > STALE_GRACE_MS {
+                        w.cards.clear();
+                    }
                 }
             }
             self.republish();
         }
     }
 
+    /// False once this host has been removed from the aggregated set.
+    fn host_alive(&self, rt: &Arc<RwLock<HostRuntime>>) -> bool {
+        let key = rt.read().unwrap().key.clone();
+        self.rtx
+            .read()
+            .unwrap()
+            .iter()
+            .any(|other| other.read().unwrap().key == key)
+    }
+
+    /// Rate-limited scanner log: a host that fails every scan must not fill
+    /// the log file with the same line. `sig` says what happened in a form
+    /// that does not include timings, so repeated identical results are
+    /// thinned to one line a minute (successes) or one every five minutes
+    /// (failures), while a change is always logged at once.
+    fn log(&self, host: &str, ok: bool, sig: &str, msg: String) {
+        static LAST: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (String, u64)>>> =
+            std::sync::OnceLock::new();
+        let table = LAST.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        let min_gap = if ok { 60_000 } else { 300_000 };
+        let key = if host.is_empty() { "local" } else { host };
+        let now = now_ms();
+        let mut t = table.lock().unwrap();
+        let entry = t
+            .entry(key.to_string())
+            .or_insert_with(|| (String::new(), 0));
+        if entry.0 == sig && now.saturating_sub(entry.1) < min_gap {
+            return;
+        }
+        *entry = (sig.to_string(), now);
+        drop(t);
+        eprintln!("{msg}");
+    }
+
     fn republish(&self) {
         let mut hosts = Vec::new();
         let mut cards = Vec::new();
-        for rt in &self.rtx {
+        let now = now_ms();
+        for rt in self.rtx.read().unwrap().iter() {
             let w = rt.read().unwrap();
             hosts.push(HostStatus {
                 host: w.key.clone(),
@@ -321,10 +439,12 @@ impl Collector {
         }
         sort_cards(&mut cards);
         let state = BoardState {
-            generated_at: now_ms(),
+            schema: crate::SCHEMA,
+            generated_at: now,
             refresh_ms: self.refresh_ms(),
             hosts,
             cards,
+            paused: false,
         };
         let json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
         *self.state.write().unwrap() = state;
@@ -529,4 +649,55 @@ pub async fn discover_hosts(extra: &[String]) -> Vec<String> {
         }
     }
     hosts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rex_args_adds_a_server_only_for_remote_hosts() {
+        assert_eq!(rex_args("local", &["do", "-"]), vec!["do", "-"]);
+        assert_eq!(rex_args("", &["do", "-"]), vec!["do", "-"]);
+        assert_eq!(
+            rex_args("remote-vm", &["do", "-"]),
+            vec!["-S", "remote-vm", "do", "-"]
+        );
+    }
+
+    #[test]
+    fn event_filter_keeps_only_status_and_structure_events() {
+        let keep = [
+            r#"{"type":"session_created"}"#,
+            r#"{"type":"session_destroyed"}"#,
+            r#"{"type":"session_event","payload":{"event":{"type":"program_status_changed"}}}"#,
+            r#"{"type":"session_event","payload":{"event":{"type":"program_status_removed"}}}"#,
+            r#"{"type":"session_event","payload":{"event":{"type":"process_changed"}}}"#,
+            r#"{"type":"session_event","payload":{"event":{"type":"block_event","payload":{"name":"block_created"}}}}"#,
+        ];
+        for line in keep {
+            assert!(event_is_relevant(line.as_bytes()), "kept {line}");
+        }
+        let drop = [
+            r#"{"type":"heartbeat"}"#,
+            r#"{"type":"session_event","payload":{"event":{"type":"window_title_changed"}}}"#,
+            r#"{"type":"session_event","payload":{"event":{"type":"block_event","payload":{"name":"block_output"}}}}"#,
+            r#"{"type":"session_event","payload":{"event":{"type":"unknown_event"}}}"#,
+            r#"not json"#,
+            r#"{}"#,
+        ];
+        for line in drop {
+            assert!(!event_is_relevant(line.as_bytes()), "dropped {line}");
+        }
+    }
+
+    #[test]
+    fn a_new_host_starts_empty_and_unreachable() {
+        let rt = new_runtime("local".into());
+        assert_eq!(rt.key, "local");
+        assert!(!rt.ok);
+        assert_eq!(rt.last_ok_at, 0);
+        assert_eq!(rt.scanned_at, 0);
+        assert!(rt.cards.is_empty());
+    }
 }

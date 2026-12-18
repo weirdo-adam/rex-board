@@ -153,21 +153,22 @@ lane panes side by side, the same card field order, the same words.
 │       (wraps, never …)  │ │                         │
 │   ⠇ Working             │ │                         │
 │   ██████████░░░░░░░░░░  │ │                         │
-│   ~/Developer/github    │ │                         │
+│   ~/code/rex-board      │ │                         │
 │   quick-terminal · 本机 │ │                         │
 ```
 
 - **Nothing is ever clipped.** Titles, statuses, cwds, session · host, the
   title line and the footer all wrap onto as many lines as they need; the
-  ellipsis only ever marks real overflow of *cards* (`… 还有 N 张`). A pane
-  whose text cannot fit vertically stops at a card boundary rather than
-  cutting one in half.
+  ellipsis only ever marks real overflow of *cards* (`… 还有 N 张`, pointing at
+  the full-screen board). A pane whose text cannot fit vertically stops at a
+  card boundary rather than cutting one in half. The web card title is not
+  clamped either — it wraps.
 - The board is either five lane panes side by side (when a pane can be at
   least 22 cells wide) or lanes stacked top to bottom. It never drops a lane to
   make room — that would hide cards.
 - Lane pane: box-drawing hairlines (no fill, no shadow), one-cell gap, head
   with a coloured dot, name and right-aligned count — the terminal twin of the
-  web's 14px `--pane`.
+  web's `--r-pane` radius.
 - Card: agent name leading the title row (the terminal stand-in for the
   avatar), age right-aligned, status word + detail on their own wrapped rows,
   the progress bar only when the agent reported a percentage, then `cwd` and
@@ -175,6 +176,8 @@ lane panes side by side, the same card field order, the same words.
 - Colors are the 256-colour twins of the web tokens: 111 working, 185 needs
   (amber), 203 failed, 78 done, 245 unknown; neutrals 240/242/245 for the
   border and meta ladder.
+- Keys: `q` quits, `r` rescans now, `f` cycles the host filter, space pauses. The
+  footer lists them so the panel is usable without documentation.
 - Relative times use the web `relTime` wording (`刚刚`, `12s ago`, `3m ago`,
   `1h ago`, wall-clock `HH:MM` past a day) so the two views never disagree
   about how stale a card is.

@@ -118,6 +118,9 @@ pub struct HostStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardState {
+    /// `/api/*` shape version; see `SCHEMA` in `main.rs`.
+    #[serde(default)]
+    pub schema: u32,
     pub generated_at: u64,
     /// How often the collector rescans each host, in milliseconds. The board
     /// shows it and both UIs pace their own polls by it.
@@ -125,15 +128,21 @@ pub struct BoardState {
     pub refresh_ms: u64,
     pub hosts: Vec<HostStatus>,
     pub cards: Vec<Card>,
+    /// Panel-only: refreshes are paused, so the spinner holds still. Never
+    /// set by the server, and not part of `/api/state`.
+    #[serde(skip)]
+    pub paused: bool,
 }
 
 impl Default for BoardState {
     fn default() -> Self {
         Self {
+            schema: 0,
             generated_at: 0,
             refresh_ms: DEFAULT_REFRESH_MS,
             hosts: Vec::new(),
             cards: Vec::new(),
+            paused: false,
         }
     }
 }
@@ -148,7 +157,9 @@ pub fn clamp_refresh_ms(ms: u64) -> u64 {
     ms.clamp(MIN_REFRESH_MS, MAX_REFRESH_MS)
 }
 
-/// Parse a human refresh value: `15`, `2.5`, `500ms`, `30s`, `5m`.
+/// Parse a human refresh value: `15`, `2.5`, `500ms`, `30s`, `2.5m`, `1h`.
+/// A bare number is seconds. The result is always inside
+/// [`MIN_REFRESH_MS`, `MAX_REFRESH_MS`].
 pub fn parse_refresh_ms(raw: &str) -> Option<u64> {
     let s = raw.trim().to_ascii_lowercase();
     if s.is_empty() {
@@ -160,6 +171,8 @@ pub fn parse_refresh_ms(raw: &str) -> Option<u64> {
         (v, 1000.0)
     } else if let Some(v) = s.strip_suffix('m') {
         (v, 60_000.0)
+    } else if let Some(v) = s.strip_suffix('h') {
+        (v, 3_600_000.0)
     } else {
         (s.as_str(), 1000.0)
     };
@@ -167,7 +180,10 @@ pub fn parse_refresh_ms(raw: &str) -> Option<u64> {
     if !n.is_finite() || n <= 0.0 {
         return None;
     }
-    Some(clamp_refresh_ms((n * mult).round() as u64))
+    // Clamp before casting: a huge value would saturate `u64` anyway, but an
+    // explicit clamp keeps it obvious and avoids the lossy cast path.
+    let ms = (n * mult).round();
+    Some(clamp_refresh_ms(ms.min(MAX_REFRESH_MS as f64) as u64))
 }
 
 /// Agents we recognise by process `argv0` when they report no OSC 7501 status.
@@ -351,4 +367,149 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_values_parse_and_clamp() {
+        assert_eq!(parse_refresh_ms("500ms"), Some(500));
+        assert_eq!(parse_refresh_ms("5s"), Some(5_000));
+        assert_eq!(
+            parse_refresh_ms("5"),
+            Some(5_000),
+            "a bare number is seconds"
+        );
+        assert_eq!(parse_refresh_ms("2.5m"), Some(150_000));
+        assert_eq!(parse_refresh_ms("1h"), Some(3_600_000));
+        assert_eq!(
+            parse_refresh_ms("10ms"),
+            Some(500),
+            "clamped up to the floor"
+        );
+        assert_eq!(
+            parse_refresh_ms("9h"),
+            Some(3_600_000),
+            "clamped down to the cap"
+        );
+        assert_eq!(parse_refresh_ms("0"), None);
+        assert_eq!(parse_refresh_ms("-5s"), None);
+        assert_eq!(parse_refresh_ms("abc"), None);
+        assert_eq!(parse_refresh_ms(""), None);
+        assert_eq!(parse_refresh_ms("inf"), None);
+    }
+
+    #[test]
+    fn lanes_map_every_reported_state() {
+        assert_eq!(lane_for(Some("working")), "working");
+        assert_eq!(lane_for(Some("blocked")), "needs");
+        assert_eq!(lane_for(Some("error")), "failed");
+        assert_eq!(lane_for(Some("done")), "done");
+        assert_eq!(lane_for(Some("idle")), "done");
+        assert_eq!(lane_for(Some("clear")), "unknown");
+        assert_eq!(lane_for(None), "unknown");
+    }
+
+    fn rec(state: &str, at: &str) -> Record {
+        Record {
+            state: state.to_string(),
+            updated_at: Some(at.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn representative_prefers_what_needs_a_human_then_the_newest() {
+        let r = vec![
+            rec("working", "2026-01-01T00:00:01Z"),
+            rec("blocked", "2026-01-01T00:00:02Z"),
+            rec("error", "2026-01-01T00:00:09Z"),
+        ];
+        assert_eq!(representative(&r).unwrap().state, "blocked");
+        let r = vec![
+            rec("working", "2026-01-01T00:00:01Z"),
+            rec("working", "2026-01-01T00:00:05Z"),
+        ];
+        assert_eq!(
+            representative(&r).unwrap().updated_at.as_deref(),
+            Some("2026-01-01T00:00:05Z")
+        );
+        // `clear` never represents a card.
+        let r = vec![rec("clear", "2026-01-01T00:00:09Z")];
+        assert!(representative(&r).is_none());
+    }
+
+    fn card_at(block: &str, at: &str) -> Card {
+        Card {
+            host: "local".into(),
+            host_display: "本机".into(),
+            session_id: "s".into(),
+            session: "s".into(),
+            window: None,
+            block_id: block.into(),
+            block: None,
+            app: "claude".into(),
+            cwd: None,
+            argv0: None,
+            proc_name: None,
+            state: Some("working".into()),
+            lane: "working".into(),
+            kind: None,
+            msg: None,
+            title: None,
+            progress: None,
+            owner: None,
+            updated_at: Some(at.into()),
+            detected: "program_status".into(),
+            record_count: 1,
+        }
+    }
+
+    #[test]
+    fn sort_cards_orders_by_lane_then_newest() {
+        let mut cards = vec![
+            card_at("done-old", "2026-01-01T00:00:01Z"),
+            card_at("work-a", "2026-01-01T00:00:09Z"),
+            card_at("work-b", "2026-01-02T00:00:01Z"),
+        ];
+        cards[0].lane = "done".into();
+        cards[0].state = Some("done".into());
+        sort_cards(&mut cards);
+        // working comes before done, and inside a lane the newest is first.
+        assert_eq!(cards[0].block_id, "work-b");
+        assert_eq!(cards[1].block_id, "work-a");
+        assert_eq!(cards[2].block_id, "done-old");
+    }
+
+    #[test]
+    fn lua_empty_tables_decode_as_empty_lists() {
+        // Lua has no empty array: `{}` arrives as a JSON object, not a list.
+        #[derive(Deserialize)]
+        struct Blk {
+            #[serde(default, deserialize_with = "lenient_vec")]
+            records: Vec<Record>,
+        }
+        let blk: Blk = serde_json::from_str(r#"{"records": {}}"#).unwrap();
+        assert!(blk.records.is_empty());
+        let blk: Blk = serde_json::from_str(r#"{"records": null}"#).unwrap();
+        assert!(blk.records.is_empty());
+        let blk: Blk = serde_json::from_str(r#"{"records": [{"state":"working"}]}"#).unwrap();
+        assert_eq!(blk.records.len(), 1);
+        let blk: Blk = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(blk.records.is_empty());
+        // Anything else is still an error, not silently empty.
+        assert!(serde_json::from_str::<Blk>(r#"{"records": 5}"#).is_err());
+    }
+
+    #[test]
+    fn matcher_finds_agents_by_app_then_process() {
+        let m = AgentMatcher::new(&[]);
+        assert!(m.is_agent("claude"));
+        assert!(m.is_agent("codex"));
+        assert!(m.is_agent("/opt/homebrew/bin/pi"));
+        assert!(!m.is_agent("vim"));
+        assert!(!m.is_agent(""));
+    }
 }

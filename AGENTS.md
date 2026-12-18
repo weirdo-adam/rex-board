@@ -17,6 +17,9 @@ cargo build --release                                  # ~3s
 ./target/release/rex-board panel --once                # one panel frame
 ./target/release/rex-board install                     # Rex actions + reload
 ./target/release/rex-board refresh 5s                  # live interval change
+./target/release/rex-board hosts                       # read the aggregated hosts
+./target/release/rex-board hosts local,remote-vm       # replace them live
+./target/release/rex-board cards                       # live cards as JSON
 ```
 
 Useful while developing:
@@ -54,8 +57,13 @@ a rebuild. It has no dependencies and no build step — keep it that way.
   Lua's empty table encodes as `{}`, not `[]`.
 - **Rex action `keywords` must be a string** (`"a b c"`), never a Lua array —
   a table there makes `rex config reload` fail and leaves the actions missing.
-- **Loopback only.** The server binds `127.0.0.1` and `host_is_local()` rejects
-  foreign `Host` headers (DNS rebinding). Do not add a bind address flag.
+- **Loopback only.** The server binds `127.0.0.1`, `host_is_local()` rejects
+  foreign `Host` headers (DNS rebinding) on every `/api/*` route, and
+  `origin_is_local()` rejects a cross-origin `Origin` on the write routes. Do not
+  add a bind address flag.
+- **The panel never assumes a size.** `render_frame` clamps width and height to
+  `1`, layout degrades (panes → stacked → bare list) and `fit_cells` is the only
+  last resort. Never reintroduce a minimum width.
 - **No colored bars, no shadows, no gradients, no all-caps** on cards. Semantic
   color only — see `docs/design.md`. This comes from the Orchestrator
   `DESIGN.md` the board follows.

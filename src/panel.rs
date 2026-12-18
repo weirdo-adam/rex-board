@@ -227,6 +227,8 @@ pub struct Animated {
     prev_key: HashMap<String, String>,
     /// Whether any frame has been drawn yet (the first frame never flashes).
     saw_any: bool,
+    /// Spinner phase, so a paused board holds it and a test can pin it.
+    spin: usize,
 }
 
 fn card_key(card: &Card) -> String {
@@ -277,11 +279,18 @@ impl Animated {
             .unwrap_or(0)
     }
 
-    /// The spinner advances once per frame; 80ms frames keep it smooth.
+    /// The spinner advances once per frame; 110ms frames keep it smooth. The
+    /// phase lives in `Animated` so rendering stays a pure function of its
+    /// inputs (no global counter), and a paused board simply holds the phase.
     pub fn spinner(&self) -> &'static str {
-        static TICK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let t = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        SPINNER[t % SPINNER.len()]
+        SPINNER[self.spin % SPINNER.len()]
+    }
+
+    /// Advance the spinner phase, unless the board is paused.
+    pub fn advance_spinner(&mut self, paused: bool) {
+        if !paused {
+            self.spin = self.spin.wrapping_add(1);
+        }
     }
 }
 
@@ -594,7 +603,7 @@ fn stacked_body(
 
             if out.len() + block.len() > rows {
                 if out.len() < rows {
-                    let more = format!("… 还有 {} 张", cards.len() - i);
+                    let more = format!("… 还有 {} 张（终端放不下，见全屏看板）", cards.len() - i);
                     for line in wrap_cells(
                         &more,
                         width.saturating_sub(2).max(1),
@@ -825,6 +834,7 @@ pub fn render_frame(state: &BoardState, width: usize, height: usize, an: &mut An
     let height = height.max(1);
     let now = now_ms();
     an.observe(&state.cards);
+    an.advance_spinner(state.paused);
     let spinner = an.spinner();
 
     // ── chrome: title and footer wrap to as many lines as they need ───────
@@ -1050,7 +1060,9 @@ fn title_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     }
     let hosts = host_bits.join(" · ");
 
-    let live = if state.generated_at > 0 {
+    let live = if state.paused {
+        "已暂停"
+    } else if state.generated_at > 0 {
         "实时"
     } else {
         "连接中"
@@ -1123,11 +1135,12 @@ fn footer_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     let total = state.hosts.len();
     let age = age_label(state.generated_at, now);
     let text = format!(
-        "数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送 · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · Ctrl-C 退出",
+        "数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送 · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · q 退出 · r 刷新 · f 过滤 host · 空格 暂停{}",
         ok,
         total,
         refresh_label(state.refresh_ms),
-        age
+        age,
+        if state.paused { " · 已暂停" } else { "" }
     );
     // A 2-cell gutter, dropped when the terminal is narrower than that: at
     // 3 columns even one wide character would not fit after the indent.
@@ -1186,7 +1199,10 @@ fn lane_column(
                     content.push(String::new());
                 }
                 if content_rows >= 1 {
-                    content.push(format!("{C_FAINT}… 还有 {} 张{RESET}", cards.len() - i));
+                    let more = format!("… 还有 {} 张（终端放不下，见全屏看板）", cards.len() - i);
+                    for line in wrap_cells(&more, cw, cw) {
+                        content.push(format!("{C_FAINT}{line}{RESET}"));
+                    }
                 }
                 break;
             }
@@ -1256,6 +1272,115 @@ pub fn term_size() -> (usize, usize) {
     };
     (env("COLUMNS").unwrap_or(100), env("LINES").unwrap_or(30))
 }
+/// Raw mode for the panel's keys: no echo and no line buffering, so a single
+/// `q` / `f` / `r` / space is seen the moment it is pressed. Signals (Ctrl-C
+/// included) are left alone, so the usual way out still works. Restored on
+/// drop, even if the panel panics.
+pub struct EnterKeys {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    saved: Option<(Termios, i32)>,
+}
+
+/// The parts of `struct termios` we touch. The layout differs between macOS
+/// and Linux, so it is spelled out per target instead of guessing offsets.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Termios {
+    c_iflag: u64,
+    c_oflag: u64,
+    c_cflag: u64,
+    c_lflag: u64,
+    c_cc: [u8; 20],
+    c_ispeed: u64,
+    c_ospeed: u64,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Termios {
+    c_iflag: u32,
+    c_oflag: u32,
+    c_cflag: u32,
+    c_lflag: u32,
+    c_line: u8,
+    c_cc: [u8; 32],
+    c_ispeed: u32,
+    c_ospeed: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod tty {
+    use super::Termios;
+
+    extern "C" {
+        pub fn tcgetattr(fd: i32, termios: *mut Termios) -> i32;
+        pub fn tcsetattr(fd: i32, action: i32, termios: *const Termios) -> i32;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub const ICANON: u64 = 0x0000_0100;
+    #[cfg(target_os = "macos")]
+    pub const ECHO: u64 = 0x0000_0008;
+    #[cfg(target_os = "linux")]
+    pub const ICANON: u32 = 0x0000_0002;
+    #[cfg(target_os = "linux")]
+    pub const ECHO: u32 = 0x0000_0008;
+}
+
+impl EnterKeys {
+    pub fn raw(cancel: u64, echo: u64) -> Self {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            // SAFETY: `Termios` is a plain C struct and 0 is stdin, which the
+            // panel is reading keys from.
+            let mut orig = unsafe { std::mem::zeroed::<Termios>() };
+            if unsafe { tty::tcgetattr(0, &mut orig) } != 0 {
+                return Self { saved: None };
+            }
+            let mut raw = orig;
+            raw.c_lflag &= !(cancel | echo);
+            if unsafe { tty::tcsetattr(0, 0, &raw) } != 0 {
+                return Self { saved: None };
+            }
+            Self {
+                saved: Some((orig, 0)),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (cancel, echo);
+            Self {}
+        }
+    }
+
+    /// Turn off line buffering and echo on stdin.
+    pub fn enable() -> Self {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            Self::raw(tty::ICANON, tty::ECHO)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for EnterKeys {
+    fn drop(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if let Some((orig, fd)) = self.saved {
+                unsafe {
+                    tty::tcsetattr(fd, 0, &orig);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,6 +1425,8 @@ mod tests {
     fn state() -> BoardState {
         let now = now_ms();
         BoardState {
+            schema: crate::SCHEMA,
+            paused: false,
             generated_at: now,
             refresh_ms: 15_000,
             hosts: vec![

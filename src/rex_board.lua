@@ -220,3 +220,115 @@ rex.action{
     return { refresh = applied }
   end,
 }
+
+-- Jump to the session/pane an agent is running in. The board knows every
+-- card's `session_id` and `block_id`, so this is a matter of asking the server
+-- to focus that block. With no `value` (or "pick") the palette lists the cards
+-- that can be focused, newest first.
+rex.action{
+  name = "board_focus",
+  title = "Agent Board: Focus Agent…",
+  description = "Jump to the Rex session and pane where an active agent is running.",
+  category = "Rex Board",
+  keywords = "agent board focus jump session pane switch window",
+  args = { value = "string?" },
+  run = function(ctx, args)
+    local url = ensure_server()
+    local out = rex.exec({ BIN, "cards", "--port", tostring(PORT) }, { timeout = 15 })
+    if out == nil then error("could not run " .. BIN, 0) end
+    if not out.ok then error(trim(out.stderr ~= "" and out.stderr or out.stdout), 0) end
+    local cards
+    if rex.json ~= nil and rex.json.decode ~= nil then
+      local ok, decoded = pcall(rex.json.decode, out.stdout)
+      cards = ok and decoded or nil
+    end
+    if type(cards) ~= "table" or #cards == 0 then
+      show_result("Agent Board", "no active agents to focus", "open " .. url, "layout")
+      return { focused = false, reason = "no cards" }
+    end
+
+    local want = trim((args and args.value) or "")
+    local target = nil
+    local picks = {}
+
+    local function label(c)
+      local name = (c.owner and c.owner.session_label) or c.session or c.title or c.app or "agent"
+      local where = c.host or "local"
+      local state = c.lane or c.state or "?" 
+      return {
+        id = (c.session_id or "") .. "|" .. (c.block_id or ""),
+        title = tostring(name),
+        subtitle = tostring(c.app or "") .. (c.msg and (" · " .. c.msg) or ""),
+        detail = tostring(where) .. " · " .. tostring(state),
+      }
+    end
+
+    for _, c in ipairs(cards) do
+      if c.session_id and c.block_id and (want == "" or want == "pick") then
+        picks[#picks + 1] = label(c)
+      end
+    end
+
+    if want ~= "" and want ~= "pick" and want ~= "first" then
+      for _, c in ipairs(cards) do
+        local sid = tostring(c.session_id or "")
+        local bid = tostring(c.block_id or "")
+        if sid == want or bid == want or sid .. "|" .. bid == want then
+          target = c
+          break
+        end
+      end
+      if target == nil then
+        show_result("Agent Board", "no card matches " .. want, "try picking one from the list", "search")
+        return { focused = false, reason = "no match" }
+      end
+    elseif (want == "" or want == "pick") then
+      if #picks == 0 then
+        show_result("Agent Board", "no card reports a session to focus", url, "layout")
+        return { focused = false, reason = "no session ids" }
+      end
+      if rex.ui == nil or rex.ui.pick == nil then
+        return { cards = picks }
+      end
+      local chosen = rex.ui.pick{
+        title = "Focus agent pane",
+        items = picks,
+        timeout = 60,
+      }
+      if chosen == nil then
+        return { focused = false, reason = "cancelled" }
+      end
+      for _, c in ipairs(cards) do
+        if tostring(c.session_id or "") .. "|" .. tostring(c.block_id or "") == chosen then
+          target = c
+          break
+        end
+      end
+    else
+      target = cards[1]
+    end
+
+    if target == nil then
+      return { focused = false, reason = "no target" }
+    end
+
+    local res, err = rex.session.focus_block{
+      session_id = target.session_id,
+      block_id = target.block_id,
+    }
+    if res == nil then
+      show_result(
+        "Agent Board",
+        "could not focus " .. tostring(target.block_id),
+        tostring(err),
+        "alert")
+      return { focused = false, reason = tostring(err) }
+    end
+    return {
+      focused = true,
+      session_id = target.session_id,
+      block_id = target.block_id,
+      app = target.app,
+    }
+  end,
+}
