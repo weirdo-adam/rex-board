@@ -342,11 +342,23 @@ rex.action{
         "alert")
       return { focused = false, reason = why }
     end
+    -- `focus` prints the window it found and how many desktop clients it
+    -- switched; pass them through so a script run of the action can tell.
+    local shown, window_id = 0, nil
+    if r.stdout ~= nil and r.stdout ~= "" then
+      local ok, v = pcall(rex.json.decode, r.stdout)
+      if ok and type(v) == "table" then
+        shown = tonumber(v.shown_in) or 0
+        window_id = v.window_id
+      end
+    end
     return {
       focused = true,
       host = host,
       session_id = target.session_id,
       block_id = target.block_id,
+      window_id = window_id,
+      shown_in = shown,
       app = target.app,
     }
   end,

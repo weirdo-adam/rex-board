@@ -106,6 +106,9 @@ are on another machine.
 - `the request being handled did not list one` means a config-loaded action tried
   `rex.server("<label>")` for a host its request did not carry. Use the CLI.
 - Check `rex hosts --json` and `rex-board hosts` list the same labels.
+- `rex-board focus` prints `shown_in: 0` when the pane was focused server-side
+  but no desktop app answered `session.select` (a headless or CLI-only server,
+  or the app is busy). The focus still took effect; open the session manually.
 
 ## Screenshots hang
 

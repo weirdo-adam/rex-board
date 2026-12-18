@@ -157,6 +157,15 @@ session`. `rex-board focus` sidesteps both by running `rex -S <host> do -e …`
 (attach, then focus) with a 20s timeout and reporting the server's message on
 failure.
 
+`session.focus_block` is server-side only: it moves the session's focus but no
+desktop app switches tabs because of it. So after focusing, the script lists
+the app clients on that server (`client.list` with `kinds = {"app"}`) and asks
+each connected one to run its own `session.select` action through
+`client.perform` (with the window id it looked up from `session.view`), which is
+what makes the app show that session and window. The count of clients that
+answered is reported as `shown_in`; a client that times out is ignored rather
+than failing the focus.
+
 ## Frontend (`src/web/index.html`)
 
 One file: design tokens, markup, and one IIFE. State arrives over SSE; the first

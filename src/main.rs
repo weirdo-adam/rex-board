@@ -956,18 +956,51 @@ async fn cmd_hosts(args: &[String]) -> i32 {
 const FOCUS_LUA: &str = r#"
 local s, b = rex.args.s, rex.args.b
 local _, aerr = rex.session.attach{ session_id = s }
+-- Find the window first: session.select wants the window, not the block.
+local wid = nil
+local view = rex.session.view{ session_id = s }
+for _, w in ipairs((view or {}).windows or {}) do
+  for _, l in ipairs(w.layers or {}) do
+    for _, blk in ipairs(l.blocks or {}) do
+      if blk.block_id == b then wid = w.window_id end
+    end
+  end
+end
 local r, e = rex.session.focus_block{ session_id = s, block_id = b }
 if r == nil then
   return { focused = false, err = tostring(e or aerr) }
 end
-return { focused = true, revision = r.revision }
+-- focus_block is server-side only: a connected desktop app switches to the
+-- session/window when its own `session.select` action runs, so ask every app
+-- client on this server to run it. No app client (CLI-only use) is fine.
+local shown, errs = 0, {}
+local list = rex.call("client.list", { kinds = { "app" } })
+for _, c in ipairs((list or {}).clients or {}) do
+  if c.connection_state == "connected" then
+    local res, err = rex.call("client.perform", {
+      client_id = c.client_id,
+      action = "session.select",
+      args = { session_id = s, window_id = wid },
+      timeout_ms = 5000,
+    })
+    if res then
+      shown = shown + 1
+    else
+      errs[#errs + 1] = tostring(err)
+    end
+  end
+end
+return { focused = true, revision = r.revision, window_id = wid, shown = shown, errs = errs }
 "#;
 
-/// `rex-board focus --session SID --block BID [--host H]` — focus a card's pane.
+/// `rex-board focus --session SID --block BID [--host H]` — focus a card's pane
+/// and bring it up in the desktop app.
 ///
 /// A card collected from another host lives in that host's Rex server, and a
 /// config-loaded action has no `rex.server(label)` handle for it (its request
 /// carries no server list), so this goes through the CLI with `-S <host>`.
+/// `session.focus_block` alone only changes server-side state; the app has to
+/// run its `session.select` action to actually switch tab/window.
 async fn cmd_focus(args: &[String]) -> i32 {
     let sid = flag(args, "--session").unwrap_or_default();
     let bid = flag(args, "--block").unwrap_or_default();
@@ -1007,9 +1040,17 @@ async fn cmd_focus(args: &[String]) -> i32 {
     }
     let v: Value = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
     if v.get("focused").and_then(|f| f.as_bool()).unwrap_or(false) {
+        let shown = v.get("shown").and_then(|n| n.as_u64()).unwrap_or(0);
         println!(
             "{}",
-            json!({ "focused": true, "host": host, "session_id": sid, "block_id": bid })
+            json!({
+                "focused": true,
+                "host": host,
+                "session_id": sid,
+                "block_id": bid,
+                "window_id": v.get("window_id").cloned().unwrap_or(Value::Null),
+                "shown_in": shown,
+            })
         );
         0
     } else {
