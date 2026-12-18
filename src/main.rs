@@ -459,6 +459,9 @@ async fn cmd_ensure(args: &[String]) -> i32 {
             cmd.arg("--refresh").arg(r);
         }
     }
+    // The server inherits our environment, not the caller's shell, so hand it
+    // the resolved rex path: a Rex action starts us with launchd's tiny PATH.
+    cmd.env("REX_BOARD_REX", collector::rex_bin());
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(log_file());
@@ -885,7 +888,7 @@ fn lua_escape(s: &str) -> String {
 
 /// `rex config reload`, with its complaint shown instead of swallowed.
 fn rex_reload() -> bool {
-    match std::process::Command::new("rex")
+    match std::process::Command::new(collector::rex_bin())
         .args(["config", "reload"])
         .output()
     {

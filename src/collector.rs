@@ -18,6 +18,66 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+
+/// The `rex` CLI to shell out to.
+///
+/// The board is often started from a Rex action, and on macOS the Rex app runs
+/// with launchd's minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) — the CLI
+/// only exists inside the app bundle there. So `rex` cannot simply be looked up
+/// on `PATH`: check the explicit override, then `PATH`, then the known bundle
+/// locations. The result is passed down to children via `REX_BOARD_REX`.
+pub fn rex_bin() -> String {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE.get_or_init(resolve_rex).clone()
+}
+
+fn resolve_rex() -> String {
+    if let Some(v) = std::env::var_os("REX_BOARD_REX") {
+        let v = v.to_string_lossy().trim().to_string();
+        if !v.is_empty() {
+            return v;
+        }
+    }
+
+    let which = if cfg!(windows) { "rex.exe" } else { "rex" };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(which);
+            if cand.is_file() {
+                return cand.display().to_string();
+            }
+        }
+    }
+
+    for cand in bundle_candidates() {
+        if cand.is_file() {
+            return cand.display().to_string();
+        }
+    }
+    "rex".to_string()
+}
+
+/// Places the Rex CLI lives on macOS, newest bundle layout first.
+fn bundle_candidates() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        out.push(
+            home.join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current")
+                .join("Rex Server.app/Contents/MacOS/rex"),
+        );
+        out.push(
+            home.join("Library/Application Support/com.superlogical.rex/RexServer")
+                .join("Rex Server.app/Contents/MacOS/rex"),
+        );
+    }
+    out.push(
+        std::path::PathBuf::from("/Applications/Rex.app/Contents/Helpers/Rex Server.rex")
+            .join("Contents/MacOS/rex"),
+    );
+    out
+}
+
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 
@@ -276,7 +336,7 @@ fn rex_args(host: &str, rest: &[&str]) -> Vec<String> {
 
 async fn snapshot(host: &str, matcher: Arc<AgentMatcher>) -> Result<Vec<Card>, String> {
     let args = rex_args(host, &["do", "-", "--json"]);
-    let mut child = Command::new("rex")
+    let mut child = Command::new(rex_bin())
         .args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -340,7 +400,7 @@ fn first_line(s: &str) -> String {
 /// program's status changed. Runs until the stream dies; the caller restarts it.
 async fn watch_events(host: &str, trig: mpsc::Sender<()>) -> Result<(), String> {
     let args = rex_args(host, &["events", "--all", "--json"]);
-    let mut child = Command::new("rex")
+    let mut child = Command::new(rex_bin())
         .args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -433,7 +493,7 @@ pub async fn discover_hosts(extra: &[String]) -> Vec<String> {
         }
     }
 
-    let out = Command::new("rex")
+    let out = Command::new(rex_bin())
         .args(["hosts", "--json"])
         .output()
         .await;

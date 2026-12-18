@@ -16,6 +16,25 @@
 Note: an agent found only by process shows in **Unknown**, because no status
 was reported. That is expected — the board does not invent one.
 
+## "cannot run rex: No such file or directory"
+
+The server was started from a Rex action (or any GUI/launchd context), where
+`PATH` is only `/usr/bin:/bin:/usr/sbin:/sbin` — the `rex` CLI lives inside the
+app bundle and is not on that path. The board resolves it in this order and
+caches the result:
+
+1. `REX_BOARD_REX` (set it to pin an explicit binary),
+2. `rex` on `PATH` (your shell, `rex-board serve` run by hand),
+3. the bundle installs:
+   `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`,
+   then the unversioned `RexServer` path, then
+   `/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex`.
+
+`rex-board ensure` passes the resolved path to the server it starts, so a
+server spawned from a Rex action keeps working. Check which binary a running
+server picked with `ps eww -p $(pgrep -f "rex-board serve") | tr ' ' '\n' | grep
+REX_BOARD_REX`.
+
 ## A host shows an error strip
 
 Remote hosts run `rex -S <host> do - --json` and `rex -S <host> events --all
