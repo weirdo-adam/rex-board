@@ -1135,6 +1135,65 @@ async fn fetch_state(port: u16) -> Option<BoardState> {
     serde_json::from_str(&body).ok()
 }
 
+/// Subscribe to `/api/events` and hand every snapshot to the panel, so a state
+/// change lands on screen without waiting for the poll beat. Reconnects for
+/// ever; on any failure the caller's 1s poll is still there, so a broken stream
+/// degrades to the previous behaviour instead of a blank board.
+async fn feed_state(port: u16, tx: tokio::sync::mpsc::UnboundedSender<BoardState>) {
+    while !tx.is_closed() {
+        let _ = read_events(port, &tx).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+}
+
+/// Read one SSE connection until it ends. Returns `None` on any error so the
+/// caller just reconnects.
+async fn read_events(port: u16, tx: &tokio::sync::mpsc::UnboundedSender<BoardState>) -> Option<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let authority = format!("127.0.0.1:{port}");
+    let stream = tokio::time::timeout(
+        Duration::from_millis(400),
+        tokio::net::TcpStream::connect(&authority),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let mut stream = stream;
+    let req = format!(
+        "GET /api/events HTTP/1.1\r\nHost: {authority}\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\nUser-Agent: rex-board/{VERSION}\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.ok()?;
+
+    let mut lines = tokio::io::BufReader::new(stream).lines();
+    // Skip the response head (status line + headers) up to the blank line.
+    let mut status_ok = false;
+    loop {
+        let line = lines.next_line().await.ok()??;
+        if line.starts_with("HTTP/1.") {
+            status_ok = line.contains(" 200");
+        }
+        if line.is_empty() {
+            break;
+        }
+    }
+    if !status_ok {
+        return None;
+    }
+
+    // One `data: <json>` line per snapshot; the SSE framing is otherwise empty.
+    while let Some(line) = lines.next_line().await.ok()? {
+        let Some(rest) = line.strip_prefix("data:") else {
+            continue;
+        };
+        if let Ok(st) = serde_json::from_str::<BoardState>(rest.trim()) {
+            if tx.send(st).is_err() {
+                return None;
+            }
+        }
+    }
+    None
+}
+
 /// Restores the terminal even if the panel ends through an error path.
 struct ScreenGuard;
 
@@ -1298,6 +1357,10 @@ async fn run_panel_loop(port: u16) -> i32 {
     // publishes, so the extra reads are cheap loopback GETs.
     let mut beat_ms: u64 = 1000;
     let mut next_poll = tokio::time::Instant::now();
+    // Pushed states: the SSE subscription is the primary path, the poll below
+    // is the fallback (and what keeps the relative times moving).
+    let (state_tx, mut state_rx) = tokio::sync::mpsc::unbounded_channel::<BoardState>();
+    tokio::spawn(feed_state(port, state_tx));
     // Animation frames: the spinner and the one-shot flashes advance on their
     // own fast tick, without re-reading `/api/state` (a loopback GET is cheap
     // but pointless — the state only changes when the collector publishes).
@@ -1469,6 +1532,19 @@ async fn run_panel_loop(port: u16) -> i32 {
                 if let Some((msg, ok)) = got {
                     notice = Some((msg, !ok, tokio::time::Instant::now()));
                     next_tick = tokio::time::Instant::now();
+                }
+            }
+            got = state_rx.recv() => {
+                // A pushed snapshot arrives the moment the collector
+                // publishes, so the panel no longer waits up to a second for
+                // the next poll beat. Paused means paused: keep the frame the
+                // user froze.
+                if let Some(st) = got {
+                    if !paused {
+                        beat_ms = (st.refresh_ms / 4).clamp(500, 1000);
+                        last = Some(st);
+                        next_tick = tokio::time::Instant::now();
+                    }
                 }
             }
             _ = tokio::time::sleep_until(next_poll) => {

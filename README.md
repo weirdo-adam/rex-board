@@ -2,7 +2,7 @@
 
 Live agent status board for Rex. One screen for every agent session across your
 machines — a browser board plus a full-screen terminal panel, both fed by the
-same `/api/state` snapshot collected through the `rex` CLI.
+same `/api/events` SSE stream collected through the `rex` CLI.
 
 Nothing is persisted and nothing needs to be started by Rex: the board reads
 whatever is running right now and reports what it sees.
@@ -100,8 +100,9 @@ outcome is printed above the hints in the same words the web toast uses.
 rex events --all --json ──┐ (per host, triggers a rescan)
                           ├─► collector ──► in-memory BoardState ──► GET /api/state
 rex do <snapshot.lua> ────┘                        │                    GET /api/events (SSE)
-     (per host, every refresh)                     └──► broadcast ──► browser board
-                                                                     ──► rex-board panel
+     (per host, every refresh)                     └──► broadcast ──► /api/events (SSE)
+                                                                          ├──► browser board
+                                                                          └──► rex-board panel
 ```
 
 - **Detection** is two-level: OSC 7501 `program_status` first, then

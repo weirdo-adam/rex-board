@@ -15,9 +15,10 @@
 ```
 
 The board has exactly one source of truth — the `BoardState` in memory — and two
-renderers. The browser reaches it through HTTP; the terminal panel just GETs the
-same `/api/state` on a short beat. That is why the two never disagree, and why
-the panel automatically inherits multi-host aggregation.
+renderers. Both reach it the same way: the browser opens an `EventSource` on
+`/api/events`, and the panel opens its own SSE connection to that same endpoint
+and falls back to a 1s `GET /api/state` poll. That is why the two never
+disagree, and why the panel automatically inherits multi-host aggregation.
 
 ## Collection (`src/collector.rs`)
 
@@ -109,8 +110,16 @@ Pure functions, no I/O, no dependencies:
 
 `main.rs` drives it: alternate screen on, cursor hidden, `SIGWINCH` re-measures,
 `SIGINT`/`SIGTERM` exit, a 110ms animation tick that repaints without re-fetching
-state, `/api/state` polled on the refresh interval's beat, and a `ScreenGuard`
-that restores the terminal on every exit path including panics.
+state, an SSE subscription (`feed_state` → `read_events`) that hands every
+published snapshot straight to the loop plus a 1s `/api/state` poll as the
+fallback, and a `ScreenGuard` that restores the terminal on every exit path
+including panics.
+
+The SSE feed is what makes the panel as fast as the browser: without it a state
+change had to wait for the poll beat (up to a second). It reconnects every 700ms
+for ever and never gives up, so a restarting or briefly wedged server degrades
+to the poll instead of a frozen board. `paused` still means paused — a pushed
+snapshot is dropped while the user holds the frame.
 
 Keys (stdin is put in non-canonical, no-echo mode and restored on drop): `q`
 quits, `r` polls right now, `f` cycles the host filter (applied to the state

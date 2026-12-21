@@ -47,6 +47,10 @@ a rebuild. It has no dependencies and no build step — keep it that way.
 
 ## Conventions
 
+- **The panel subscribes to `/api/events` and polls `/api/state` as fallback.**
+  Both renderers consume the same in-memory `BoardState`; never add a second
+  source. The SSE reader must keep reconnecting and must not panic on a dead
+  server — the poll is what keeps the panel alive then.
 - **The panel and the web board read the same `/api/state`.** Never add
   collection logic to `panel.rs` or the page; if the two disagree, the bug is in
   the JSON or in one renderer.
