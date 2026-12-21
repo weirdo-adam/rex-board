@@ -128,6 +128,18 @@ a rebuild. It has no dependencies and no build step — keep it that way.
   restarts every 3s and the refresh timer heals missed events.
 - `rex do` to a remote host uses `rex -S <host> ...`.
 
+**Test hygiene**
+
+- **Clean up every rex session you create.** `rex.call("session.create", {})`
+  is the easy way to make a real event (`session_created`) fire, but the
+  sessions stay behind — one round of A/B latency runs left 26 empty sessions
+  in the user's `rex ls`. Wrap the test in `try/finally`, or collect the ids
+  and `rex kill <ids...>` at the end, and verify with `rex ls` before moving on.
+  The board itself never creates sessions; it is read-only.
+- The same goes for any probe file under `/tmp` (`/tmp/snap*.lua`,
+  `/tmp/ev*.jsonl`, `/tmp/sse.txt`, `/tmp/rb*.log`) — delete it when the check
+  is done.
+
 **Screenshots**
 
 Headless Chrome's `--virtual-time-budget` waits for network idle, which an SSE
