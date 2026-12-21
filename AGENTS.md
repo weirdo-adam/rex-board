@@ -84,9 +84,15 @@ a rebuild. It has no dependencies and no build step — keep it that way.
   not cancellation safe, so a read cancelled by the animation tick silently
   drops the keys. Bursts are parsed by `parse_keys()` — walk the whole burst, or
   `↑↑` collapses to one key.
-- **The panel cursor is reverse video plus `▸`.** No new colour: the flash and
-  the selection share `\x1b[7m`. `selected`/`notice` are `#[serde(skip)]`
-  panel-only fields and must not leak into `/api/state`.
+- **The panel cursor inverts the whole card block, plus a `▸` marker.** No new
+  colour: the flash and the selection share `\x1b[7m`, and `reverse_row()` must
+  re-issue it after every inner `\x1b[0m` or the rest of the row goes plain.
+  `selected` / `notice` / `notice_bad` are `#[serde(skip)]` panel-only fields
+  and must not leak into `/api/state`.
+- **The panel cursor may never leave the screen.** A lane that overflows slides
+  its window to include the selected card and prints `… 另外 N 张`; reserve the
+  note's rows before sizing the window. The notice row is likewise reserved
+  whether or not there is a notice, so pressing Enter never shifts the board.
 - **The panel never assumes a size.** `render_frame` clamps width and height to
   `1`, layout degrades (panes → stacked → bare list) and `fit_cells` is the only
   last resort. Never reintroduce a minimum width.

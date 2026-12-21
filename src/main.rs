@@ -1284,7 +1284,9 @@ async fn run_panel_loop(port: u16) -> i32 {
     // The card the Enter key would focus, keyed the same way the renderer keys
     // its flashes, and a one-shot notice shown above the hints.
     let mut selected: Option<String> = None;
-    let mut notice: Option<(String, tokio::time::Instant)> = None;
+    // `(text, bad, at)` — the panel paints a failed notice in the failed
+    // colour, matching the web toast's `.bad`.
+    let mut notice: Option<(String, bool, tokio::time::Instant)> = None;
     // Focus results come back from a task, so the panel keeps drawing while
     // rex answers; the reply lands here and is shown above the hints.
     let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
@@ -1362,6 +1364,7 @@ async fn run_panel_loop(port: u16) -> i32 {
                             None => {
                                 notice = Some((
                                     "先按 ↑↓ 选一张卡片，再按 Enter 聚焦".to_string(),
+                                    false,
                                     tokio::time::Instant::now(),
                                 ));
                             }
@@ -1377,6 +1380,7 @@ async fn run_panel_loop(port: u16) -> i32 {
                                 let tx = notice_tx.clone();
                                 notice = Some((
                                     format!("正在聚焦 {label}…"),
+                                    false,
                                     tokio::time::Instant::now(),
                                 ));
                                 tokio::spawn(async move {
@@ -1462,8 +1466,8 @@ async fn run_panel_loop(port: u16) -> i32 {
                 resize(&mut size, &mut last_frame);
             }
             got = notice_rx.recv() => {
-                if let Some((msg, _ok)) = got {
-                    notice = Some((msg, tokio::time::Instant::now()));
+                if let Some((msg, ok)) = got {
+                    notice = Some((msg, !ok, tokio::time::Instant::now()));
                     next_tick = tokio::time::Instant::now();
                 }
             }
@@ -1499,7 +1503,7 @@ async fn run_panel_loop(port: u16) -> i32 {
         // panel shows exactly the lanes of the chosen host.
         // A notice is a one-shot: it clears itself after a few seconds so the
         // panel goes back to being a board and not a log.
-        if let Some((_, at)) = &notice {
+        if let Some((_, _, at)) = &notice {
             if at.elapsed() > Duration::from_secs(6) {
                 notice = None;
             }
@@ -1512,7 +1516,8 @@ async fn run_panel_loop(port: u16) -> i32 {
             }
             st.paused = paused;
             st.selected = selected.clone();
-            st.notice = notice.as_ref().map(|(n, _)| n.clone());
+            st.notice = notice.as_ref().map(|(n, _, _)| n.clone());
+            st.notice_bad = notice.as_ref().map(|(_, bad, _)| *bad).unwrap_or(false);
             st
         });
         let frame = match &filtered {

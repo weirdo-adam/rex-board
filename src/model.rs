@@ -140,6 +140,11 @@ pub struct BoardState {
     /// outcome of a focus attempt). Decays on its own in the panel loop.
     #[serde(skip)]
     pub notice: Option<String>,
+    /// Panel-only: the last notice was a failure, so the panel paints it in the
+    /// failed colour instead of the quiet meta grey. Same distinction the web
+    /// toast makes with `.bad`.
+    #[serde(skip)]
+    pub notice_bad: bool,
 }
 
 impl Default for BoardState {
@@ -153,6 +158,7 @@ impl Default for BoardState {
             paused: false,
             selected: None,
             notice: None,
+            notice_bad: false,
         }
     }
 }

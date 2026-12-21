@@ -203,13 +203,21 @@ newest first — the same order the renderer lays out), `Enter` focuses the
 selected card through `POST /api/focus`, `q`/Ctrl-C quits, `r` rescans now, `f`
 cycles the host filter, space pauses the refreshes.
 
-The cursor is shown with the same reverse video as the one-shot entry / lane
-flash, plus a `▸` marker in place of the usual `▍`, so selecting needs no new
-colour. `selected` is a panel-only field (`#[serde(skip)]` on `BoardState`) and
-never reaches `/api/state`. Enter focuses whatever the frame on screen
-highlights, not a freshly polled snapshot, and the focus call runs on a task so
-the panel keeps animating while rex answers; the outcome arrives over a channel
-and is shown as a one-shot notice above the hints (cleared after 6s).
+The cursor inverts the whole card block, not just its marker: `reverse_row()`
+wraps each padded row in `\x1b[7m … \x1b[0m` and re-issues the reverse attribute
+after every inner reset, so a row's own semantic colour survives and the pane
+borders stay outside the span. `selected` is a panel-only field
+(`#[serde(skip)]` on `BoardState`) and never reaches `/api/state`. Enter focuses
+whatever the frame on screen highlights, not a freshly polled snapshot, and the
+focus call runs on a task so the panel keeps animating while rex answers; the
+outcome arrives over a channel and is shown as a one-shot notice above the
+hints (cleared after 6s, painted in the failed colour when it failed).
+
+A lane that cannot fit all its cards slides its window so the cursor is always
+on screen — `↑↓` can reach a card the pane could not show, and focusing an
+off-screen card is a jump the user never saw themselves choose. The hidden
+cards are accounted for with a `… 另外 N 张` note, whose rows are reserved
+before the window is sized so the note can never push a card off the bottom.
 
 stdin is owned by a dedicated thread that pushes byte bursts down a channel.
 `tokio::io::stdin()` reads on a blocking pool and is not cancellation safe: a

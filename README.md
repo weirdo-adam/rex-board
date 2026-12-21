@@ -43,10 +43,10 @@ After installing, five Rex actions exist:
 | `board_refresh` | Prompts for or sets the rescan interval (`rex do board_refresh value=5s`) |
 | `board_focus` | Picks a live agent and focuses the Rex session/pane it runs in, on any aggregated host (`rex do board_focus value=<session_id|block_id>`) |
 
-Hovering a web card reveals a small focus button, and `POST /api/focus` does
-the same thing for anything that can reach the port. The click never blocks on
-rex: a remote card is focused by a detached `rex-board focus --host H` that runs
-just after the request returns.
+Clicking a web card (or pressing `Enter` on it) focuses that pane, and the
+same thing is available as `POST /api/focus` for anything that can reach the
+port. Neither surface blocks on rex: a remote card is focused by a detached
+`rex-board focus --host H` that runs just after the request returns.
 
 They are also in the command palette under **Agent Board**.
 
@@ -71,9 +71,19 @@ rex-board status
 the safety-net rescan — event pushes still land within a few hundred
 milliseconds. A bad `--port` is an error (exit 2), not a silent fallback.
 
-The terminal panel takes keys: `↑↓` pick a card, `Enter` focuses it in Rex (the
-same thing the web card's hover button does), `q` quits, `r` rescans right now,
-`f` cycles the host filter, space pauses the refreshes.
+Focusing works the same way on both surfaces: **the whole card is the button**.
+On the web board a card that can be focused gets a `聚焦` pill in its footer —
+it is always visible (dimmed at rest, full strength on hover or keyboard focus)
+rather than appearing only under the pointer — and clicking anywhere on the card
+or pressing `Enter`/`Space` on it calls the same `POST /api/focus`. The outcome
+lands in the status bar as `正在聚焦 … / 已聚焦 … / 聚焦失败 …`, and a failed
+focus is painted in the failed colour. Clicks on a host pill, a link, or a text
+drag-select are not treated as a focus.
+
+The terminal panel takes keys: `↑↓` pick a card (the selected card is inverted
+as a whole and always kept on screen), `Enter` focuses it in Rex, `q` quits, `r`
+rescans right now, `f` cycles the host filter, space pauses the refreshes. The
+outcome is printed above the hints in the same words the web toast uses.
 
 ### Environment
 

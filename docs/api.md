@@ -176,8 +176,9 @@ displayed interval without a reload.
 ## `POST /api/focus`
 
 Brings the Rex window that holds a card to the front, and focuses the card's
-block inside it. This is what the web card's hover button and the terminal
-panel's Enter key call, so the front end never shells out to `rex`.
+block inside it. This is what a click (or `Enter`) on a web card and the
+terminal panel's `Enter` key call, so neither front end ever shells out to
+`rex`.
 
 Parameters (query string or JSON body, pick one):
 

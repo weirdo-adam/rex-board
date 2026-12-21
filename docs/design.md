@@ -209,8 +209,19 @@ can do without inventing colour or data — a glyph and reverse video:
 - **Enter flash** — a card seen for the first time flashes in reverse video for
   four frames (~440ms), the twin of the web `cardRise`. The very first frame
   never flashes, so opening the panel does not strobe the whole board.
+- **Cursor** — the selected card is inverted *whole*: every row of the card
+  block is wrapped in reverse video (`reverse_row` re-issues `\x1b[7m` after
+  each inner reset, so the pane borders stay outside the span). A lone `▸`
+  marker is too easy to miss in a 22-cell pane, and it does not read as
+  "this card is what Enter will focus". The marker stays as a typing cue.
 - **Lane-change flash** — a card whose lane or state changed flashes in reverse
   video for three frames, the twin of the web `laneFlash`.
 - Everything else is static, and a frame is only repainted when its text
   actually changed, so an idle board sends no bytes to the terminal.
+
+The footer leads with the keys and ends with the data source — the same order
+the web board uses, where the source line sits at the far right of the status
+bar. The notice row above the hints exists whether or not a message is showing:
+a row that appeared only while a message was up would shift the whole board by
+one line on every Enter.
 

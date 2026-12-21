@@ -452,40 +452,57 @@
   /* Bottom row: status word on the left, last report on the right. */
   .card-foot { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 29px; }
   .card-foot .status { flex: 1 1 auto; }
+  .card-foot .jump-hint { margin-left: auto; }
   .foot-right { flex: none; font-size: 11px; color: var(--ink-3);
     font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-  /* Focus: jump to the Rex session/pane behind a card. Same pill vocabulary as
-     the host capsule — hairline, ink fill on press, no new hue. It stays out of
-     the way until the card is hovered or the button is tabbed to. */
-  .focus-btn {
-    flex: none; display: inline-flex; align-items: center; gap: 4px;
+  /* Focus: jump to the Rex window behind a card. This is an *action on the
+     whole card*, not a control in the card's footer: the footer is already
+     crowded with the status word, the progress read and the age, and an icon
+     that only appeared on hover was never discoverable. So the card itself is
+     the button (click anywhere that is not text or a control of its own), and
+     a quiet hairline pill at the right of the meta row says what the click
+     does. Same pill vocabulary as the host capsule — no new hue. */
+  .card[data-focusable="1"] { cursor: pointer; }
+  .card[data-focusable="1"]:active { transform: translateY(0); }
+  .card[data-focusable="1"]:focus-visible {
+    outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: 1px;
+  }
+  /* The action is stated once, on the card, instead of on a hidden icon. It
+     sits in the footer between the status word and the age: the meta row is
+     where the session name lives, and a pill there would truncate it. */
+  .jump-hint {
+    flex: none;
+    display: inline-flex; align-items: center; gap: 3px;
     height: 17px; padding: 0 7px;
-    border: 0; border-radius: var(--r-pill); background: transparent;
-    color: var(--ink-3); font-size: 10.5px; font-weight: 500;
-    opacity: 0; transition: opacity .15s ease-out, background .15s, color .15s;
-  }
-  .focus-btn svg { width: 11px; height: 11px; display: block; }
-  .card:hover .focus-btn, .focus-btn:focus-visible { opacity: 1; }
-  .focus-btn:hover { background: var(--control); color: var(--ink); }
-  .focus-btn:active { background: var(--control-hover); }
-  @media (prefers-reduced-motion: reduce) { .focus-btn { transition: none; } }
-
-  /* A one-line answer to the last focus attempt, above the status bar. */
-  .toast {
-    position: fixed; left: 50%; bottom: 42px; z-index: 70;
-    transform: translateX(-50%) translateY(4px);
-    max-width: min(520px, calc(100vw - 48px));
-    padding: 8px 14px; border-radius: var(--r-pill);
-    background: var(--menu-bg); color: var(--ink);
+    border-radius: var(--r-pill); background: transparent;
     box-shadow: inset 0 0 0 1px var(--rule);
-    font-size: 12px; line-height: 1.35;
-    opacity: 0; pointer-events: none;
-    transition: opacity .18s ease-out, transform .32s cubic-bezier(.32, .72, 0, 1);
+    color: var(--ink-3); font-size: 10.5px; font-weight: 500; line-height: 1;
+    opacity: .55; white-space: nowrap;
+    transition: opacity .15s ease-out, background .15s, color .15s;
   }
-  .toast.on { opacity: 1; transform: translateX(-50%); }
-  .toast.bad { color: var(--status-exited); }
-  @media (prefers-reduced-motion: reduce) { .toast { transition: opacity .18s linear; transform: translateX(-50%); } }
+  .jump-hint svg { width: 10px; height: 10px; display: block; }
+  .card:hover .jump-hint, .card:focus-visible .jump-hint {
+    opacity: 1; background: var(--control); color: var(--ink);
+  }
+  @media (prefers-reduced-motion: reduce) { .jump-hint { transition: none; } }
+
+  /* A one-line answer to the last focus attempt, docked in the status bar so
+     it reads as part of the chrome and never covers a card. */
+  .toast {
+    flex: none; max-width: min(420px, 42vw);
+    padding: 3px 10px; border-radius: var(--r-pill);
+    background: var(--control); color: var(--ink);
+    font-size: 11px; line-height: 1.35;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    opacity: 0; pointer-events: none;
+    transition: opacity .18s ease-out;
+  }
+  .toast.on { opacity: 1; }
+  .toast.bad { color: var(--status-exited);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-exited) 40%, transparent); }
+  @media (prefers-reduced-motion: reduce) { .toast { transition: opacity .18s linear; } }
 
   /* ── status bar: hairline on the paper, nothing boxed ── */
   .hintbar { flex: none; display: flex; align-items: center; gap: 18px;
@@ -567,9 +584,9 @@
   </div>
 
   <div class="celebrate" id="celebrate" aria-hidden="true"></div>
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <div class="hintbar">
+    <span id="toast" class="toast" role="status" aria-live="polite"></span>
     <span class="spacer"></span>
     <span id="footMeta">数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 实时推送</span>
   </div>
@@ -740,7 +757,7 @@
   // Where / who rows, shared by the lane card and the completion pop so both
   // render the same fields in the same order. The host is a capsule, the same
   // object as the toolbar segment control: one click filters the board to it.
-  function metaHtml(card) {
+  function metaHtml(card, canFocus) {
     const cwd = card.cwd ? shortPath(card.cwd) : '（无工作目录）';
     const session = card.session || '';
     const host = card.host || '';
@@ -783,18 +800,22 @@
       '" data-session="' + esc(card.session_id || '') +
       '" data-host="' + esc(card.host || '') +
       '" data-app="' + esc(card.app || '') +
-      '" data-lane="' + esc(card.lane || 'unknown') + '">' +
+      '" data-lane="' + esc(card.lane || 'unknown') + '"' +
+      (canFocus
+        ? ' data-focusable="1" role="button" tabindex="0"' +
+          ' aria-label="聚焦 ' + esc(title) + '：跳到 Rex 里对应的窗口"' +
+          ' title="点击聚焦到 Rex 窗口"'
+        : '') + '>' +
       '<div class="card-top">' + avatarHtml(card.app) +
         '<div class="card-head">' +
           '<h2 class="title">' + esc(title) + '</h2>' +
-          metaHtml(card) +
+          metaHtml(card, canFocus) +
         '</div>' +
       '</div>' +
       gaugeHtml(card) +
       '<div class="card-foot">' + status +
         (canFocus
-          ? '<button class="focus-btn" type="button" data-focus="1" title="在 Rex 里聚焦这个 agent"' +
-            ' aria-label="在 Rex 里聚焦 ' + esc(title) + '">' + ICON_JUMP + '</button>'
+          ? '<span class="jump-hint" aria-hidden="true">' + ICON_JUMP + '聚焦</span>'
           : '') +
         '<span class="foot-right">' + esc(relTime(card.updated_at)) + '</span>' +
       '</div>' +
@@ -915,6 +936,8 @@
 
     // Pointer-following sheen: only overwrite --x / --y while the pointer is
     // over a card, so the resting position stays neutral.
+    // The card is the control, so the pointer cursor is only for the card; the
+    // hint pill inside it must not look like a separate button.
     for (const card of $('board').querySelectorAll('.card')) {
       card.addEventListener('pointermove', (e) => {
         const r = card.getBoundingClientRect();
@@ -927,19 +950,33 @@
       });
     }
 
-    // Focus: the same POST the terminal panel makes, so both views jump
-    // through one implementation.
-    for (const btn of $('board').querySelectorAll('[data-focus]')) {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const art = btn.closest('.card');
-        if (!art) return;
+    // Focus: the whole card is the control — one click anywhere that is not
+    // text the user selected or a control of its own jumps to the Rex window.
+    // Keyboard: the card is a button (role/tabindex), so Enter or Space works
+    // the same way without a mouse. Both run through the same implementation
+    // the terminal panel's Enter key calls.
+    for (const art of $('board').querySelectorAll('.card[data-focusable="1"]')) {
+      const off = () => {
         focusCard({
           host: art.getAttribute('data-host') || 'local',
           session_id: art.getAttribute('data-session') || '',
           block_id: art.getAttribute('data-block') || '',
           app: art.getAttribute('data-app') || '',
         });
+      };
+      art.addEventListener('click', (e) => {
+        // A host capsule / link / button inside the card has its own job.
+        if (e.target.closest('button, a, input, select, textarea')) return;
+        // Selecting a path or a session id is not a request to jump.
+        const sel = window.getSelection();
+        if (sel && sel.toString().trim() !== '') return;
+        off();
+      });
+      art.addEventListener('keydown', (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        off();
       });
     }
 
@@ -995,6 +1032,8 @@
   }
 
   let focusBusy = false;
+  // The wording matches the terminal panel's notice so the two surfaces never
+  // disagree about what happened.
   function focusCard(card) {
     if (focusBusy) return;
     if (!card.session_id || !card.block_id) {
@@ -1015,8 +1054,10 @@
       .then((r) => r.json().catch(() => ({})).then((v) => ({ ok: r.ok, v })))
       .then(({ ok, v }) => {
         if (ok && v && v.focused) {
+          // `shown_in: 0` means the pane was focused on the server but no open
+          // Rex window picked the session up — say so instead of pretending.
           toast('已聚焦 ' + (card.app || 'agent') +
-            (v.shown_in === 0 ? '（Rex 没有打开的窗口）' : ''));
+            (v.shown_in === 0 ? '（没有打开的 Rex 窗口）' : ''));
         } else {
           toast('聚焦失败：' + ((v && v.error) || '没有响应'), true);
         }

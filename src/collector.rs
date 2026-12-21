@@ -447,6 +447,7 @@ impl Collector {
             paused: false,
             selected: None,
             notice: None,
+            notice_bad: false,
         };
         let json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
         *self.state.write().unwrap() = state;

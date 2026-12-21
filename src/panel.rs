@@ -313,11 +313,6 @@ fn card_rows(
     // card is marked without inventing a colour; a `▸` marker tells the two
     // apart at a glance.
     let flash = an.flash_for(card) > 0;
-    let row_style = if flash || selected {
-        REV.to_string()
-    } else {
-        String::new()
-    };
     let marker = if selected { "▸" } else { "▍" };
 
     // 1. Title row: the agent name leads (the web card's avatar), the title
@@ -336,7 +331,7 @@ fn card_rows(
         let title_lines = wrap_cells(&card_title(card), title_room, cw.saturating_sub(head_w));
         let first = title_lines.first().cloned().unwrap_or_default();
         rows.push(justify(
-            format!("{row_style}{color}{marker}{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"),
+            format!("{color}{marker}{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"),
             2 + app_w + 2 + text_w(&first),
             &format!("{C_FAINT}{age_text}{RESET}"),
             age_w,
@@ -352,7 +347,7 @@ fn card_rows(
         let mut first = true;
         for line in wrap_cells(app, cw.saturating_sub(2), cw.saturating_sub(2)) {
             let lead = if first {
-                format!("{row_style}{color}{marker}{RESET} ")
+                format!("{color}{marker}{RESET} ")
             } else {
                 "  ".to_string()
             };
@@ -433,6 +428,17 @@ fn card_rows(
         }
     }
 
+    // The cursor inverts the whole card, so the keyboard's position is a lit
+    // card rather than a lit glyph. A one-shot flash keeps to the title row,
+    // which is enough to catch the eye without strobing the pane.
+    if selected {
+        rows = rows.into_iter().map(reverse_row).collect();
+    } else if flash {
+        if let Some(first) = rows.first_mut() {
+            *first = reverse_row(std::mem::take(first));
+        }
+    }
+
     rows
 }
 
@@ -490,14 +496,10 @@ fn stacked_body(
         for (i, card) in cards.iter().enumerate() {
             let key = card_key(card);
             let flash = an.flash_for(card) > 0;
-            // The keyboard cursor: same reverse video as a flash, plus the
-            // `▸` marker so the focused card reads as selected, not new.
+            // The keyboard cursor is the `▸` marker plus a reverse-video pass
+            // over the card's whole block at the end, so it reads as selected
+            // rather than as one more glyph.
             let selected = selected_key == key;
-            let row_style = if flash || selected {
-                REV.to_string()
-            } else {
-                String::new()
-            };
             let marker = if selected { "▸" } else { "▍" };
 
             let age = ago_at(card.updated_at.as_deref(), now);
@@ -517,7 +519,7 @@ fn stacked_body(
                 let first = title_lines.first().cloned().unwrap_or_default();
                 block.push(justify(
                     format!(
-                        "{ind}{row_style}{color}{marker}{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"
+                        "{ind}{color}{marker}{RESET} {C_META}{app}{RESET}  {BOLD}{first}{RESET}"
                     ),
                     indent + head_w + text_w(&first),
                     &format!("{C_FAINT}{age}{RESET}"),
@@ -536,7 +538,7 @@ fn stacked_body(
                 let mut first = true;
                 for line in wrap_cells(app, inner.saturating_sub(2), inner.saturating_sub(2)) {
                     let lead = if first {
-                        format!("{ind}{row_style}{color}{marker}{RESET} ")
+                        format!("{ind}{color}{marker}{RESET} ")
                     } else {
                         " ".repeat(indent + 2)
                     };
@@ -612,6 +614,14 @@ fn stacked_body(
                 }
             }
 
+            if selected {
+                block = block.into_iter().map(reverse_row).collect();
+            } else if flash {
+                if let Some(first) = block.first_mut() {
+                    *first = reverse_row(std::mem::take(first));
+                }
+            }
+
             if out.len() + block.len() > rows {
                 if out.len() < rows {
                     let more = format!("… 还有 {} 张（终端放不下，见全屏看板）", cards.len() - i);
@@ -655,6 +665,32 @@ fn visible_w(styled: &str) -> usize {
         w += char_w(c);
     }
     w
+}
+
+/// Wrap one already-padded row in reverse video so the *whole* row is the
+/// cursor, not just its first glyph.
+///
+/// A `▸` reverse-video'd on its own reads as one more icon in a pane column; a
+/// row that inverts reads as "the keyboard is here". It costs no new colour —
+/// `\x1b[7m` inverts whatever the row already is — and it is the terminal twin
+/// of the web card's hover/press state, so the two surfaces behave alike.
+fn reverse_row(row: String) -> String {
+    if row.is_empty() {
+        return row;
+    }
+    // A row carries its own colours, and each of them ends in `\x1b[0m`, which
+    // clears reverse video too. Re-issuing `\x1b[7m` after every reset keeps the
+    // whole line inverted instead of only the cells before the first reset.
+    let mut out = String::from(REV);
+    for (i, part) in row.split("\x1b[0m").enumerate() {
+        if i > 0 {
+            out.push_str(RESET);
+            out.push_str(REV);
+        }
+        out.push_str(part);
+    }
+    out.push_str(RESET);
+    out
 }
 
 /// The status glyph per lane, matching the web board.
@@ -1199,13 +1235,17 @@ fn footer_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     let ok = state.hosts.iter().filter(|h| h.ok).count();
     let total = state.hosts.len();
     let age = age_label(state.generated_at, now);
+    // The keys are the part of the footer a person actually acts on, so they
+    // lead and the data-source prose follows — the web board puts the source
+    // line last too, and the two surfaces read the same way round.
+    let keys = "↑↓ 选卡片 · Enter 聚焦 · q 退出 · r 刷新 · f 过滤 host · 空格 暂停";
     let text = format!(
-        "数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送 · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · q 退出 · r 刷新 · f 过滤 host · 空格 暂停 · ↑↓ 选卡片 · Enter 聚焦{}",
+        "{keys}{} · {}/{} hosts · 每 {} 兜底扫描 · 更新于 {} · 数据来自 OSC 7501 program_status + process.argv0 · rex events --all --json 推送",
+        if state.paused { " · 已暂停" } else { "" },
         ok,
         total,
         refresh_label(state.refresh_ms),
         age,
-        if state.paused { " · 已暂停" } else { "" }
     );
     // A 2-cell gutter, dropped when the terminal is narrower than that: at
     // 3 columns even one wide character would not fit after the indent.
@@ -1214,11 +1254,24 @@ fn footer_lines(state: &BoardState, width: usize, now: u64) -> Vec<String> {
     let room = width.saturating_sub(indent).max(1);
     let mut out: Vec<String> = Vec::new();
     // The outcome of the last focus attempt rides above the hints, so a
-    // failure is visible instead of silent. It fades on its own.
-    if let Some(n) = state.notice.as_deref().filter(|n| !n.trim().is_empty()) {
-        for line in wrap_cells(n, room, room) {
-            out.push(format!("{C_META}{pad}{line}{RESET}"));
+    // failure is visible instead of silent, and it is painted in the failed
+    // colour when it failed — the same distinction the web toast makes.
+    // The row is reserved whether or not a notice is showing: a status line
+    // that only exists while a message is up would push the whole board up and
+    // down by a row every time someone pressed Enter.
+    let note = state
+        .notice
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let note_color = if state.notice_bad { C_FAILED } else { C_META };
+    match note {
+        Some(n) => {
+            for line in wrap_cells(n, room, room) {
+                out.push(format!("{note_color}{pad}{line}{RESET}"));
+            }
         }
+        None => out.push(String::new()),
     }
     for l in wrap_cells(&text, room, room) {
         out.push(format!("{C_FAINT}{pad}{l}{RESET}"));
@@ -1265,24 +1318,73 @@ fn lane_column(
     if cards.is_empty() {
         content.push(format!("{C_FAINT}空{RESET}"));
     } else {
-        for (i, card) in cards.iter().enumerate() {
-            let card_lines = card_rows(card, color, cw, now, an, spinner, selected_key);
-            let sep = if i + 1 < cards.len() { 1 } else { 0 };
-            if content.len() + card_lines.len() + sep > content_rows {
-                while content.len() + 1 < content_rows {
-                    content.push(String::new());
-                }
-                if content_rows >= 1 {
-                    let more = format!("… 还有 {} 张（终端放不下，见全屏看板）", cards.len() - i);
-                    for line in wrap_cells(&more, cw, cw) {
-                        content.push(format!("{C_FAINT}{line}{RESET}"));
-                    }
-                }
-                break;
+        // Every card is laid out once, so the window below can be chosen on
+        // card boundaries instead of cutting a card in half.
+        let blocks: Vec<Vec<String>> = cards
+            .iter()
+            .map(|c| card_rows(c, color, cw, now, an, spinner, selected_key))
+            .collect();
+        let total = blocks.len();
+        let sep = 1usize;
+        let full: usize = blocks.iter().map(|b| b.len()).sum::<usize>() + total.saturating_sub(1);
+
+        let note = |hidden: usize| format!("… 另外 {hidden} 张（终端放不下，见全屏看板）");
+        let (start, end, hidden);
+        if full <= content_rows {
+            start = 0;
+            end = total;
+            hidden = 0;
+        } else {
+            // One row (or more, in a very narrow pane) for the overflow note.
+            // Its width is known up front, so the note can never push a card
+            // off the bottom of the pane.
+            let note_rows = wrap_cells(&note(total), cw, cw).len().max(1);
+            let cap = content_rows.saturating_sub(note_rows);
+            // Walk the window from the first card, then — if the keyboard
+            // cursor is on a card this pane cannot show — slide the window so
+            // it does. The cursor must never focus something off screen.
+            let mut s0 = 0usize;
+            if let Some(si) = cards.iter().position(|c| card_key(c) == selected_key) {
+                s0 = si;
             }
-            content.extend(card_lines);
-            if sep == 1 {
+            let mut used = 0usize;
+            let mut e0 = s0;
+            while e0 < total {
+                let add = blocks[e0].len() + if e0 > s0 { sep } else { 0 };
+                if used + add > cap && e0 > s0 {
+                    break;
+                }
+                used += add;
+                e0 += 1;
+            }
+            // Grow upwards so the rows above the cursor are used too.
+            while s0 > 0 {
+                let add = blocks[s0 - 1].len() + sep;
+                if used + add > cap {
+                    break;
+                }
+                used += add;
+                s0 -= 1;
+            }
+            start = s0;
+            end = e0;
+            hidden = total - (end - start);
+        }
+
+        for (i, block) in blocks.iter().enumerate().take(end).skip(start) {
+            content.extend(block.iter().cloned());
+            if i + 1 < end {
                 content.push(String::new());
+            }
+        }
+        if hidden > 0 {
+            let note_lines = wrap_cells(&note(hidden), cw, cw);
+            // Bottom-align the note under the cards that are shown.
+            while content.len() + note_lines.len() < content_rows {
+                content.push(String::new());
+            }
+            for line in note_lines {
+                content.push(format!("{C_FAINT}{line}{RESET}"));
             }
         }
     }
@@ -1525,6 +1627,7 @@ mod tests {
             ],
             selected: None,
             notice: None,
+            notice_bad: false,
             cards: vec![
                 card(
                     "working",
@@ -1618,6 +1721,90 @@ mod tests {
         // The selected card is the one selected_card hands back, and it is the
         // card the cursor stayed on.
         assert_eq!(card_key(selected_card(&st).unwrap()), keys[1]);
+    }
+
+    /// The cursor lights the whole card, not one glyph: a `▸` alone is easy to
+    /// miss in a 22-cell pane. Every row of the selected card carries reverse
+    /// video, and no row of any other card does.
+    #[test]
+    fn the_cursor_inverts_the_whole_card() {
+        let mut st = state();
+        let keys = board_keys(&st);
+        st.selected = Some(keys[0].clone());
+        let frame = render_frame(&st, 120, 40, &mut Animated::default());
+        let lit: Vec<usize> = frame
+            .split("\r\n")
+            .enumerate()
+            .filter(|(_, l)| l.contains("\x1b[7m"))
+            .map(|(i, _)| i)
+            .collect();
+        let body: Vec<usize> = frame
+            .split("\r\n")
+            .enumerate()
+            .filter(|(_, l)| plain_ansi(l).contains('▸'))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(body.len(), 1, "one cursor row");
+        assert!(lit.contains(&body[0]), "the cursor row is lit");
+        // A card is several rows, so the cursor covers more than the one row
+        // that carries the marker — that is the point of the change.
+        assert!(lit.len() > 1, "only the marker row was inverted");
+        // The lit rows all belong to the same card: no pane border is ever
+        // inside a reverse-video span (a lit border would merge two panes).
+        // Walk the escape stream with a tiny state machine rather than
+        // splitting on REV, because a row holds five panes and several RESETs.
+        for i in &lit {
+            let row = frame.split("\r\n").nth(*i).unwrap();
+            let mut rev = false;
+            let mut it = row.chars().peekable();
+            while let Some(c) = it.next() {
+                if c == '\x1b' && it.peek() == Some(&'[') {
+                    let mut seq = String::new();
+                    it.next();
+                    for n in it.by_ref() {
+                        seq.push(n);
+                        if n.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                    match seq.as_str() {
+                        "7m" => rev = true,
+                        "0m" | "27m" => rev = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                assert!(!(rev && c == '│'), "the pane border was inverted: {row:?}");
+            }
+        }
+    }
+
+    /// A notice must not move the board: the notice row exists whether or not
+    /// there is a message, so pressing Enter never shifts a single card.
+    #[test]
+    fn a_notice_does_not_move_the_board() {
+        let quiet = render(&state(), 120, 30);
+        let mut st = state();
+        st.notice = Some("正在聚焦 pi…".into());
+        let noisy = render(&st, 120, 30);
+        let rows = |f: &str| -> Vec<String> { f.split("\r\n").map(plain_ansi).collect::<Vec<_>>() };
+        let (a, b) = (rows(&quiet), rows(&noisy));
+        assert_eq!(a.len(), b.len());
+        // Same number of rows, same board: the only row that may differ is the
+        // notice row itself.
+        let diff: Vec<usize> = (0..a.len()).filter(|i| a[*i] != b[*i]).collect();
+        assert_eq!(diff.len(), 1, "the notice moved other rows: {diff:?}");
+        assert!(b[diff[0]].contains("正在聚焦"));
+        // A failure paints that row in the failed colour.
+        let mut bad = state();
+        bad.notice = Some("聚焦失败：nope".into());
+        bad.notice_bad = true;
+        let frame = render(&bad, 120, 30);
+        let line = frame
+            .split("\r\n")
+            .find(|l| plain_ansi(l).contains("聚焦失败"))
+            .unwrap();
+        assert!(line.contains("\x1b[38;5;203m"), "{line:?}");
     }
 
     #[test]
@@ -1717,6 +1904,34 @@ mod tests {
             wide.contains("Working · 42% · reading collector.rs"),
             "{wide}"
         );
+    }
+
+    /// A lane that overflows must slide so the cursor is always on screen:
+    /// arrows can reach a card the pane cannot show, and focusing an off-screen
+    /// card is a jump the user never saw themselves choose.
+    #[test]
+    fn the_cursor_is_always_on_screen() {
+        let mut st = state();
+        let mut cards = Vec::new();
+        for n in 0..14 {
+            let mut c = card("working", "pi", Some(&format!("task-{n:02}")), None, None);
+            c.block_id = format!("block:w{n}");
+            c.updated_at = Some(format!("2026-12-18T04:{:02}:00Z", 59 - n));
+            cards.push(c);
+        }
+        st.cards = cards;
+        let keys = board_keys(&st);
+        // Last card of the overflowing lane, in a pane that can show ~3 cards.
+        let last = keys.last().unwrap().clone();
+        st.selected = Some(last);
+        let frame = render(&st, 120, 20);
+        let text: String = plain(&frame).join("\n");
+        assert!(
+            text.contains("task-13"),
+            "the selected card is off screen:\n{text}"
+        );
+        // And the cards that scrolled off are accounted for, not silently gone.
+        assert!(text.contains("另外"), "{text}");
     }
 
     #[test]
