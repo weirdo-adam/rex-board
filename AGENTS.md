@@ -47,6 +47,10 @@ a rebuild. It has no dependencies and no build step — keep it that way.
 
 ## Conventions
 
+- **Event triggers scan at once, and bursts are coalesced after the scan.**
+  Never re-introduce a leading sleep before a scan: it added 120ms to every
+  real state change. `MIN_SCAN_GAP` is the only floor, and it is on scan
+  *starts*.
 - **The panel subscribes to `/api/events` and polls `/api/state` as fallback.**
   Both renderers consume the same in-memory `BoardState`; never add a second
   source. The SSE reader must keep reconnecting and must not panic on a dead

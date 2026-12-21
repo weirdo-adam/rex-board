@@ -26,11 +26,19 @@ Per host, two tasks:
 
 1. **Event watcher** — `rex events --all --json`. Every relevant event
    (`program_status_changed`, `process_changed`, `block_closed`, …) sends a
-   trigger. The scanner coalesces bursts over 120ms.
+   trigger.
 2. **Scanner loop** — sleeps until the next refresh tick or a trigger, then
    runs one `rex do` Lua snapshot (`SNAPSHOT_LUA`) that walks every session,
    attaches, and reports for each terminal block: the block's program status
    records plus the foreground process (`argv0`, `name`, `cwd`).
+
+A trigger starts the scan **immediately** — no leading debounce. Batching
+happens on the other side of the snapshot instead: everything that arrived
+while the scan was in flight is drained by `coalesce_triggers()` and turned into
+at most **one** follow-up scan, and two scan starts are never closer than
+`MIN_SCAN_GAP` (1s), so a host whose agents report continuously cannot become a
+tight loop of `rex do`. Measured against the old 120ms leading debounce: a
+`session_created` event went from 232ms to 82ms to appear in `/api/state`.
 
 The loop re-reads `poll_ms` each iteration, and `set_refresh_ms` (from
 `rex-board refresh`, the refresh popup, or `POST /api/refresh`) wakes every

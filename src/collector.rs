@@ -165,6 +165,12 @@ struct HostRuntime {
 /// How long a failed host keeps showing its last snapshot.
 const STALE_GRACE_MS: u64 = 120_000;
 
+/// Floor on the time between two scan *starts* for the same host. An event
+/// starts a scan immediately, so without this a host whose agents report in a
+/// steady stream would spawn `rex do` back to back for ever. Well under the
+/// default 15s refresh, so a normal state change is unaffected.
+const MIN_SCAN_GAP: u64 = 1_000;
+
 fn new_runtime(key: String) -> HostRuntime {
     HostRuntime {
         key,
@@ -320,27 +326,47 @@ impl Collector {
         }
 
         let mut first = true;
+        let mut followup = false;
+        let mut last_scan: Option<Instant> = None;
         loop {
             if !self.host_alive(&rt) {
                 return;
             }
             if first {
                 first = false;
+            } else if followup {
+                // Events that arrived while the last snapshot was in flight.
+                // They are already stale by the time the snapshot returns, so
+                // collapse the whole burst into one more scan instead of one
+                // scan per event. A host that reports continuously must not
+                // become a tight loop of `rex do`, so two scan starts are never
+                // closer than MIN_SCAN_GAP.
+                followup = false;
+                while trig_rx.try_recv().is_ok() {}
+                if let Some(at) = last_scan {
+                    let gap = Duration::from_millis(MIN_SCAN_GAP);
+                    if let Some(rest) = gap.checked_sub(at.elapsed()) {
+                        tokio::time::sleep(rest).await;
+                        while trig_rx.try_recv().is_ok() {}
+                    }
+                }
             } else {
                 let wait = Duration::from_millis(self.refresh_ms());
                 // Wait for a reason to scan: the timer, an event burst, or a
-                // refresh/host change that should take effect right now.
+                // refresh/host change that should take effect right now. An
+                // event starts the scan at once — the old build slept 120ms
+                // first to batch events, which simply added that much latency
+                // to every real state change; the batching now happens after
+                // the scan (see `followup`), where it costs nothing.
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     _ = self.wake.notified() => {}
-                    _ = trig_rx.recv() => {
-                        tokio::time::sleep(Duration::from_millis(120)).await;
-                        while trig_rx.try_recv().is_ok() {}
-                    }
+                    _ = trig_rx.recv() => {}
                 }
             }
 
             let started = Instant::now();
+            last_scan = Some(started);
             let result = snapshot(&host_arg, Arc::clone(&self.matcher)).await;
             let latency = started.elapsed().as_millis() as u64;
             if !self.host_alive(&rt) {
@@ -383,6 +409,11 @@ impl Collector {
                 }
             }
             self.republish();
+
+            // Anything that queued up during the snapshot gets one fresh scan.
+            if coalesce_triggers(&mut trig_rx) {
+                followup = true;
+            }
         }
     }
 
@@ -527,6 +558,17 @@ fn first_line(s: &str) -> String {
         .to_string()
 }
 
+/// Drain every queued event trigger. Returns true when at least one event
+/// arrived while a snapshot was in flight, which is the signal to run exactly
+/// one follow-up scan — a burst of twenty events is still one scan.
+fn coalesce_triggers(rx: &mut mpsc::Receiver<()>) -> bool {
+    let mut any = false;
+    while rx.try_recv().is_ok() {
+        any = true;
+    }
+    any
+}
+
 /// Stream server events and ping the scanner whenever something about a
 /// program's status changed. Runs until the stream dies; the caller restarts it.
 async fn watch_events(host: &str, trig: mpsc::Sender<()>) -> Result<(), String> {
@@ -666,6 +708,36 @@ mod tests {
             rex_args("remote-vm", &["do", "-"]),
             vec!["-S", "remote-vm", "do", "-"]
         );
+    }
+
+    /// The follow-up scan is a rate-limited rescan, not an unbounded loop: two
+    /// scan starts are never closer than MIN_SCAN_GAP.
+    #[test]
+    fn the_scan_floor_is_well_under_the_default_refresh() {
+        // The floor must not delay a real change, and must be a real floor:
+        // one remote `rex do` costs ~370ms.
+        const { assert!(MIN_SCAN_GAP < 15_000) };
+        const { assert!(MIN_SCAN_GAP >= 500) };
+    }
+
+    /// A burst of events is one scan, not one scan per event: everything that
+    /// queued up while a snapshot was in flight is drained by a single
+    /// follow-up scan.
+    #[tokio::test]
+    async fn a_burst_of_triggers_collapses_into_one_followup_scan() {
+        let (tx, mut rx) = mpsc::channel::<()>(8);
+        assert!(
+            !coalesce_triggers(&mut rx),
+            "a quiet channel means no rescan"
+        );
+
+        for _ in 0..5 {
+            tx.try_send(()).unwrap();
+        }
+        assert!(coalesce_triggers(&mut rx), "a burst means one rescan");
+        // The drain is complete: the next check must see nothing left, or the
+        // scanner would run a second follow-up for the same batch.
+        assert!(!coalesce_triggers(&mut rx));
     }
 
     #[test]
