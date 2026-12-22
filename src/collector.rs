@@ -486,6 +486,45 @@ impl Collector {
     }
 }
 
+/// A `rex` child with the terminal-pane environment stripped.
+///
+/// Rex injects `REX_BLOCK` (and `REX_SESSION`) into every terminal pane it
+/// spawns. When the board is started from such a pane it inherits them, and
+/// `rex do -` then treats the inherited block as the default target — which
+/// fails with "block target default is ambiguous" as soon as the local server
+/// has more than one session. The board always names its target explicitly, so
+/// these variables must not leak into any child.
+pub(crate) fn rex_command(host: &str, rest: &[&str]) -> Command {
+    let mut cmd = Command::new(rex_bin());
+    cmd.args(rex_args(host, rest));
+    rex_env_clean(&mut cmd);
+    cmd
+}
+
+/// Strip inherited block/session pinning from a `rex` child.
+pub(crate) fn rex_env_clean<T: RexCommandEnv>(cmd: &mut T) {
+    cmd.remove_env("REX_BLOCK");
+    cmd.remove_env("REX_SESSION");
+    cmd.remove_env("REX_WINDOW");
+}
+
+/// Thin shim so `rex_env_clean` works for both `std` and `tokio` Commands.
+pub(crate) trait RexCommandEnv {
+    fn remove_env(&mut self, key: &str) -> &mut Self;
+}
+
+impl RexCommandEnv for Command {
+    fn remove_env(&mut self, key: &str) -> &mut Self {
+        Command::env_remove(self, key)
+    }
+}
+
+impl RexCommandEnv for std::process::Command {
+    fn remove_env(&mut self, key: &str) -> &mut Self {
+        std::process::Command::env_remove(self, key)
+    }
+}
+
 fn rex_args(host: &str, rest: &[&str]) -> Vec<String> {
     let mut args = Vec::new();
     if !host.is_empty() && host != "local" {
@@ -497,9 +536,7 @@ fn rex_args(host: &str, rest: &[&str]) -> Vec<String> {
 }
 
 async fn snapshot(host: &str, matcher: Arc<AgentMatcher>) -> Result<Vec<Card>, String> {
-    let args = rex_args(host, &["do", "-", "--json"]);
-    let mut child = Command::new(rex_bin())
-        .args(&args)
+    let mut child = rex_command(host, &["do", "-", "--json"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -572,9 +609,7 @@ fn coalesce_triggers(rx: &mut mpsc::Receiver<()>) -> bool {
 /// Stream server events and ping the scanner whenever something about a
 /// program's status changed. Runs until the stream dies; the caller restarts it.
 async fn watch_events(host: &str, trig: mpsc::Sender<()>) -> Result<(), String> {
-    let args = rex_args(host, &["events", "--all", "--json"]);
-    let mut child = Command::new(rex_bin())
-        .args(&args)
+    let mut child = rex_command(host, &["events", "--all", "--json"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -666,8 +701,7 @@ pub async fn discover_hosts(extra: &[String]) -> Vec<String> {
         }
     }
 
-    let out = Command::new(rex_bin())
-        .args(["hosts", "--json"])
+    let out = rex_command("local", &["hosts", "--json"])
         .output()
         .await;
     if let Ok(o) = out {
@@ -738,6 +772,35 @@ mod tests {
         // The drain is complete: the next check must see nothing left, or the
         // scanner would run a second follow-up for the same batch.
         assert!(!coalesce_triggers(&mut rx));
+    }
+
+    /// A board started from a Rex terminal pane inherits REX_BLOCK/REX_SESSION,
+    /// which makes `rex do -` target that pane's block and fail with "block
+    /// target default is ambiguous" when several sessions exist. Every rex
+    /// child must have those stripped.
+    #[test]
+    fn rex_children_do_not_inherit_a_pane_block_target() {
+        unsafe {
+            std::env::set_var("REX_BLOCK", "block:deadbeef");
+            std::env::set_var("REX_SESSION", "session:deadbeef");
+        }
+        let local = rex_command("local", &["do", "-", "--json"]);
+        let remote = rex_command("remote-vm", &["do", "-", "--json"]);
+        unsafe {
+            std::env::remove_var("REX_BLOCK");
+            std::env::remove_var("REX_SESSION");
+        }
+        for cmd in [local, remote] {
+            let removed: Vec<String> = cmd
+                .as_std()
+                .get_envs()
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| k.to_string_lossy().to_string())
+                .collect();
+            for key in ["REX_BLOCK", "REX_SESSION", "REX_WINDOW"] {
+                assert!(removed.iter().any(|k| k == key), "{key} not removed");
+            }
+        }
     }
 
     #[test]

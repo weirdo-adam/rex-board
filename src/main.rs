@@ -726,6 +726,10 @@ async fn cmd_ensure(args: &[String]) -> i32 {
     // The server inherits our environment, not the caller's shell, so hand it
     // the resolved rex path: a Rex action starts us with launchd's tiny PATH.
     cmd.env("REX_BOARD_REX", collector::rex_bin());
+    // A Rex terminal pane exports REX_BLOCK/REX_SESSION; left in place, every
+    // `rex do` the server runs would try to target that pane's block and fail
+    // with "block target default is ambiguous" when several sessions exist.
+    collector::rex_env_clean(&mut cmd);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(log_file());
@@ -1070,6 +1074,7 @@ async fn focus_card(host: &str, sid: &str, bid: &str) -> Result<Value, String> {
     if !host.is_empty() && host != "local" {
         cmd.arg("-S").arg(host);
     }
+    collector::rex_env_clean(&mut cmd);
     let out = cmd
         .args(["do", "-e", FOCUS_LUA, "--json"])
         .arg(format!("s={sid}"))
@@ -1717,8 +1722,10 @@ fn lua_escape(s: &str) -> String {
 
 /// `rex config reload`, with its complaint shown instead of swallowed.
 fn rex_reload() -> bool {
-    match std::process::Command::new(collector::rex_bin())
-        .args(["config", "reload"])
+    let mut cmd = std::process::Command::new(collector::rex_bin());
+    cmd.args(["config", "reload"]);
+    collector::rex_env_clean(&mut cmd);
+    match cmd
         .output()
     {
         Ok(o) => {
