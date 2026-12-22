@@ -221,6 +221,25 @@ rex.action{
   end,
 }
 
+-- Stop the board server. Idempotent: nothing to stop is a success.
+rex.action{
+  name = "board_stop",
+  title = "Agent Board: Stop Server",
+  description = "Stop the background board server started by the Agent Board actions.",
+  category = "Rex Board",
+  keywords = "agent board stop shutdown quit kill server close",
+  run = function()
+    local r, err = rex.exec({ BIN, "stop", "--port", tostring(PORT) }, { timeout = 20 })
+    if r == nil then error("could not run " .. BIN .. ": " .. tostring(err), 0) end
+    if not r.ok then
+      error(trim(r.stderr ~= "" and r.stderr or r.stdout), 0)
+    end
+    local msg = trim(r.stdout)
+    show_result("Agent Board", msg, "stop again any time with rex do board_stop", "close")
+    return { stopped = true, message = msg }
+  end,
+}
+
 -- Jump to the session/pane an agent is running in. The board knows every
 -- card's `session_id` and `block_id`, so this is a matter of asking the server
 -- to focus that block. With no `value` (or "pick") the palette lists the cards

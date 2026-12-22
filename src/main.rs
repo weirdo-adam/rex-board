@@ -82,6 +82,7 @@ async fn main() {
         "install" => cmd_install(rest).await,
         "uninstall" => cmd_uninstall(rest).await,
         "status" => cmd_status(rest).await,
+        "stop" => cmd_stop(rest).await,
         "version" | "--version" | "-V" => {
             println!("rex-board {VERSION}");
             0
@@ -119,6 +120,8 @@ Usage:
       Remove the installed actions from the Rex config.
   rex-board status     [--port N]
       Print whether a board server is running.
+  rex-board stop       [--port N]
+      Stop the background board server (idempotent: fine when none is running).
   rex-board refresh    [VALUE]
       Show the running server's rescan interval, or change it (e.g. 5s, 500ms, 2m, 1h).
   rex-board cards      [--port N] [--json]
@@ -243,6 +246,7 @@ async fn cmd_serve(args: &[String]) -> i32 {
         .route("/api/refresh", get(api_refresh_get).post(api_refresh_post))
         .route("/api/hosts", get(api_hosts_get).post(api_hosts_post))
         .route("/api/focus", post(api_focus_post))
+        .route("/api/shutdown", post(api_shutdown_post))
         .route("/favicon.ico", get(favicon))
         .route("/api/events", get(api_events))
         .fallback(not_found)
@@ -559,6 +563,28 @@ async fn api_focus_post(
     }
 }
 
+/// `POST /api/shutdown` — stop the server. The response goes out first, then the
+/// process exits: graceful shutdown would wait for the long-lived `/api/events`
+/// streams, which would hang until every browser and panel disconnects.
+async fn api_shutdown_post(headers: HeaderMap) -> impl IntoResponse {
+    if !host_is_local(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !origin_is_local(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": "cross-origin request refused"})),
+        )
+            .into_response();
+    }
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        eprintln!("rex-board: stopped by POST /api/shutdown");
+        std::process::exit(0);
+    });
+    Json(json!({"ok": true, "stopping": true})).into_response()
+}
+
 async fn api_events(AxumState(st): AxumState<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if !host_is_local(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -838,6 +864,28 @@ async fn cmd_status(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+// ─── stop (shut down a running server) ───────────────────────────────────
+
+async fn cmd_stop(args: &[String]) -> i32 {
+    let port = port_or_exit!(args);
+    if probe(port).await.is_none() {
+        println!("not running on port {port}");
+        return 0;
+    }
+    // The reply may be cut short by the exit, so the probe afterwards is the
+    // only signal that counts: wait for the port to stop answering.
+    let _ = http_post_body(port, "/api/shutdown", None);
+    for _ in 0..40 {
+        if probe(port).await.is_none() {
+            println!("stopped the board server on port {port}");
+            return 0;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("rex-board: server on port {port} did not stop");
+    1
 }
 
 // ─── refresh (change the rescan interval on a running server) ─────────────
@@ -1824,7 +1872,7 @@ async fn cmd_uninstall(args: &[String]) -> i32 {
     let port = port_or_exit!(args);
     if probe(port).await.is_some() {
         println!(
-            "note: the board server is still running on port {port} (quit it with: pkill -f 'rex-board serve')"
+            "note: the board server is still running on port {port} (stop it with: rex-board stop --port {port})"
         );
     }
     let _ = std::io::stdout().flush();

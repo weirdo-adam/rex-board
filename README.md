@@ -33,7 +33,7 @@ or `$REX_CONFIG_DIR`), appends a marked `require("rex_board")` block to
 hand-written lines alone. `rex-board uninstall` removes both again — including
 a half-written block that is missing its end marker.
 
-After installing, five Rex actions exist:
+After installing, six Rex actions exist:
 
 | Action | What it does |
 | --- | --- |
@@ -42,6 +42,7 @@ After installing, five Rex actions exist:
 | `board_url` | Starts the server, copies its address to the clipboard and shows it |
 | `board_refresh` | Prompts for or sets the rescan interval (`rex do board_refresh value=5s`) |
 | `board_focus` | Picks a live agent and focuses the Rex session/pane it runs in, on any aggregated host (`rex do board_focus value=<session_id|block_id>`) |
+| `board_stop` | Stops the background board server (`rex do board_stop`) |
 
 Clicking a web card (or pressing `Enter` on it) focuses that pane, and the
 same thing is available as `POST /api/focus` for anything that can reach the
@@ -63,6 +64,7 @@ rex-board focus      --session SID --block BID [--host H]   # focus that pane
 rex-board install    [--port N]
 rex-board uninstall
 rex-board status
+rex-board stop       [--port N]                       # stop the background server
 ```
 
 `--poll` is a compatibility alias for `--refresh` (seconds). `--refresh` accepts
