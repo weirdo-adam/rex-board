@@ -1670,13 +1670,39 @@ async fn run_panel_loop(port: u16) -> i32 {
 /// Markers around the `require("rex_board")` line in init.lua. Uninstall
 /// removes exactly the lines between them, leaving everything else alone.
 const INIT_MARKER_START: &str =
-    "-- rex-board: agent board actions (managed by `rex-board install`)";
+    "-- rex-board: agent board actions (managed block)";
 const INIT_MARKER_END: &str = "-- /rex-board";
 
 /// Both the current and an older marker wording count as ours, so a config
 /// installed by an earlier build still uninstalls cleanly.
 fn is_marker_start(line: &str) -> bool {
     line.starts_with("-- rex-board: agent board action")
+}
+
+/// Rewrite a stale opening marker in place, so an older install picks up the
+/// current wording without gaining a second `require`. Returns true if it
+/// changed something.
+fn refresh_marker_start(text: &str) -> (String, bool) {
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if is_marker_start(line) && line != INIT_MARKER_START {
+                changed = true;
+                INIT_MARKER_START.to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    if !changed {
+        return (text.to_string(), false);
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    (out, true)
 }
 
 fn rex_config_dir() -> Option<PathBuf> {
@@ -1731,6 +1757,17 @@ async fn cmd_install(args: &[String]) -> i32 {
     let existing = std::fs::read_to_string(&init_path).unwrap_or_default();
     if existing.lines().any(is_marker_start) {
         println!("init.lua already requires {LUA_MODULE}");
+        let (refreshed, changed) = refresh_marker_start(&existing);
+        if changed {
+            if let Err(e) = std::fs::write(&init_path, refreshed) {
+                eprintln!("rex-board: cannot write {}: {e}", init_path.display());
+                return 1;
+            }
+            println!(
+                "updated the rex-board marker in {}",
+                init_path.display()
+            );
+        }
     } else if existing.contains(&format!("require(\"{LUA_MODULE}\")"))
         || existing.contains(&format!("require('{LUA_MODULE}')"))
     {
@@ -1919,6 +1956,21 @@ mod tests {
         assert_eq!(human_ms(3_600_000), "1h");
         assert_eq!(human_ms(60_000), "1m");
         assert_eq!(human_ms(1_500), "1.5s");
+    }
+
+    #[test]
+    fn refresh_marker_start_rewrites_only_the_marker() {
+        let old = "local keep = 1\n-- rex-board: agent board actions (managed by `rex-board install`)\nrequire(\"rex_board\")\n-- /rex-board\n";
+        let (new, changed) = refresh_marker_start(old);
+        assert!(changed);
+        assert_eq!(
+            new,
+            "local keep = 1\n-- rex-board: agent board actions (managed block)\nrequire(\"rex_board\")\n-- /rex-board\n"
+        );
+        // A second pass is a no-op, so install stays idempotent.
+        assert_eq!(refresh_marker_start(&new), (new.clone(), false));
+        // Unrelated files come back untouched, newline included or not.
+        assert_eq!(refresh_marker_start("local a = 2"), ("local a = 2".into(), false));
     }
 
     #[test]

@@ -154,7 +154,9 @@ refreshes and holds the spinner. The footer lists the keys.
 
 `uninstall` reverses all three: deletes the module, strips the marked block line
 by line (tolerating an older marker wording and a missing end marker), and reloads.
-With nothing left to remove it prints `nothing to uninstall` and exits 0.
+On an existing install, `install` refreshes a stale opening marker in place
+instead of leaving the old wording behind. With nothing left to remove it prints
+`nothing to uninstall` and exits 0.
 
 The actions call the binary rather than reimplementing collection:
 

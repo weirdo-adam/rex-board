@@ -158,7 +158,11 @@ Add `--blink-settings=preferredColorScheme=1` to check the light theme.
 
 Both markers must be handled symmetrically: `install` writes
 `INIT_MARKER_START`/`INIT_MARKER_END`, and `is_marker_start()` also accepts the
-older wording so an older install still uninstalls cleanly. If the end marker is
+older wording so an older install still uninstalls cleanly. On an existing
+install, `refresh_marker_start()` rewrites just the opening marker line when it
+is stale, so a wording change reaches old configs without a second `require`.
+The wording is the shared `(managed block)` form; keep it in step with
+`rex-browser`'s `scripts/install.sh`. If the end marker is
 missing, uninstall drops through to EOF rather than leaving a half block behind.
 
 ## Release & listing
