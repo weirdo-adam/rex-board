@@ -1553,7 +1553,7 @@ impl EnterKeys {
     pub fn enable() -> Self {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            Self::raw(tty::ICANON, tty::ECHO)
+            Self::raw(tty::ICANON as u64, tty::ECHO as u64)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
