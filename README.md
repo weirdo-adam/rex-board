@@ -23,6 +23,17 @@ whatever is running right now and reports what it sees.
 ## Install
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/weirdo-adam/rex-board/master/install.sh | sh
+```
+
+This downloads the release for your platform, verifies its checksum, puts
+`rex-board` in `~/.local/bin` (`$REX_BOARD_BIN_DIR` overrides it) and runs
+`rex-board install`. `REX_BOARD_VERSION` picks a release tag and
+`REX_BOARD_SKIP_REX_INSTALL=1` only installs the binary.
+
+From source:
+
+```sh
 cargo build --release
 ./target/release/rex-board install
 ```

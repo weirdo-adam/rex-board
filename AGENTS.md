@@ -161,6 +161,15 @@ Both markers must be handled symmetrically: `install` writes
 older wording so an older install still uninstalls cleanly. If the end marker is
 missing, uninstall drops through to EOF rather than leaving a half block behind.
 
+## Release & listing
+
+`install.sh` is the public `sh` installer: it resolves the latest GitHub
+release, checks `SHA256SUMS`, installs into `~/.local/bin` and runs
+`rex-board install`. `.github/workflows/release.yml` publishes one tarball per
+target (macOS/Linux, arm64/x86_64) on a `v*` tag. Listing copy and the
+publish checklist live in `docs/listing.md`; never put real hosts, tokens or
+home paths in the repo or its history before publishing.
+
 ## Checks before committing
 
 1. `cargo build --release` is warning-free.

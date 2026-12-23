@@ -701,9 +701,7 @@ pub async fn discover_hosts(extra: &[String]) -> Vec<String> {
         }
     }
 
-    let out = rex_command("local", &["hosts", "--json"])
-        .output()
-        .await;
+    let out = rex_command("local", &["hosts", "--json"]).output().await;
     if let Ok(o) = out {
         if o.status.success() {
             if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) {

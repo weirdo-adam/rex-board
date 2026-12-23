@@ -82,6 +82,14 @@ that may be gone.
 - **Refresh parsing.** `parse_refresh_ms` accepts `500ms`, `5s`, `2.5s`, `2m`,
   `1h` or a bare number of seconds, clamped to 500ms–1h.
 
+## Distribution
+
+`install.sh` downloads the matching `rex-board-<version>-<target>.tar.gz` from
+GitHub Releases, verifies it against `SHA256SUMS`, installs the binary into
+`~/.local/bin` (or `$REX_BOARD_BIN_DIR`) and runs `rex-board install`. Release
+archives are built by `.github/workflows/release.yml` on `v*` tags for macOS
+and Linux (arm64 and x86_64).
+
 ## HTTP layer (`src/main.rs`)
 
 `axum` with the routes in [api.md](api.md); anything else is 404. Every `/api/*`

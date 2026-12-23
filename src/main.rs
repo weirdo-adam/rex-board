@@ -1773,9 +1773,7 @@ fn rex_reload() -> bool {
     let mut cmd = std::process::Command::new(collector::rex_bin());
     cmd.args(["config", "reload"]);
     collector::rex_env_clean(&mut cmd);
-    match cmd
-        .output()
-    {
+    match cmd.output() {
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr);
             if o.status.success() {

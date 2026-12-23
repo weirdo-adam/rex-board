@@ -72,7 +72,7 @@ The whole board: hosts, cards and the current refresh interval.
       "block_id": "block:…",
       "block": null,
       "app": "claude",
-      "cwd": "/home/ubuntu/otto",
+      "cwd": "/home/you/project",
       "argv0": "/usr/local/bin/claude",
       "proc_name": "claude",
       "state": "blocked",
