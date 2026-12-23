@@ -1505,30 +1505,48 @@ mod tty {
     pub const ECHO: u32 = 0x0000_0008;
 }
 
+/// Type of the `c_lflag` field: `u64` on macOS, `u32` on Linux.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+type LFlag = <Termios as LFlagField>::Field;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+trait LFlagField {
+    type Field;
+}
+#[cfg(target_os = "macos")]
+impl LFlagField for Termios {
+    type Field = u64;
+}
+#[cfg(target_os = "linux")]
+impl LFlagField for Termios {
+    type Field = u32;
+}
+
 impl EnterKeys {
+    /// The type of `c_lflag` and its ICANON/ECHO bits: `u64` on macOS and
+    /// `u32` on Linux. Choosing it here keeps the callers free of cfg noise.
+    /// `raw` takes the bits as `u64` so both platforms pass the same values.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn raw(cancel: u64, echo: u64) -> Self {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            // SAFETY: `Termios` is a plain C struct and 0 is stdin, which the
-            // panel is reading keys from.
-            let mut orig = unsafe { std::mem::zeroed::<Termios>() };
-            if unsafe { tty::tcgetattr(0, &mut orig) } != 0 {
-                return Self { saved: None };
-            }
-            let mut raw = orig;
-            raw.c_lflag &= !(cancel | echo);
-            if unsafe { tty::tcsetattr(0, 0, &raw) } != 0 {
-                return Self { saved: None };
-            }
-            Self {
-                saved: Some((orig, 0)),
-            }
+        // SAFETY: `Termios` is a plain C struct and 0 is stdin, which the
+        // panel is reading keys from.
+        let mut orig = unsafe { std::mem::zeroed::<Termios>() };
+        if unsafe { tty::tcgetattr(0, &mut orig) } != 0 {
+            return Self { saved: None };
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (cancel, echo);
-            Self {}
+        let mut raw = orig;
+        raw.c_lflag &= !((cancel as LFlag) | (echo as LFlag));
+        if unsafe { tty::tcsetattr(0, 0, &raw) } != 0 {
+            return Self { saved: None };
         }
+        Self {
+            saved: Some((orig, 0)),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn raw(cancel: u64, echo: u64) -> Self {
+        let _ = (cancel, echo);
+        Self {}
     }
 
     /// Turn off line buffering and echo on stdin.
