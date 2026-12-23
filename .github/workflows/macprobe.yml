@@ -1,0 +1,12 @@
+name: Mac probe
+on: workflow_dispatch
+jobs:
+  p14:
+    runs-on: macos-14
+    steps: [{run: uname -a}]
+  plast:
+    runs-on: macos-latest
+    steps: [{run: uname -a}]
+  p13:
+    runs-on: macos-13
+    steps: [{run: uname -a}]
