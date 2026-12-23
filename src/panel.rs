@@ -1500,9 +1500,9 @@ mod tty {
     #[cfg(target_os = "macos")]
     pub const ECHO: u64 = 0x0000_0008;
     #[cfg(target_os = "linux")]
-    pub const ICANON: u32 = 0x0000_0002;
+    pub const ICANON: u64 = 0x0000_0002;
     #[cfg(target_os = "linux")]
-    pub const ECHO: u32 = 0x0000_0008;
+    pub const ECHO: u64 = 0x0000_0008;
 }
 
 /// Type of the `c_lflag` field: `u64` on macOS, `u32` on Linux.
@@ -1553,7 +1553,7 @@ impl EnterKeys {
     pub fn enable() -> Self {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            Self::raw(tty::ICANON as u64, tty::ECHO as u64)
+            Self::raw(tty::ICANON, tty::ECHO)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
